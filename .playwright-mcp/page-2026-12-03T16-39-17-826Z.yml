@@ -1,0 +1,249 @@
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - navigation "Main" [ref=e5]:
+      - link "Graph RAG, home" [ref=e6] [cursor=pointer]:
+        - /url: /
+        - generic [ref=e7]: Graph RAG
+      - generic [ref=e14]:
+        - link "How it searches" [ref=e15] [cursor=pointer]:
+          - /url: "#searches"
+        - link "Grounding" [ref=e16] [cursor=pointer]:
+          - /url: "#grounded"
+        - link "Inspector" [ref=e17] [cursor=pointer]:
+          - /url: "#inspector"
+        - link "Self-hosting" [ref=e18] [cursor=pointer]:
+          - /url: "#run-it"
+      - generic [ref=e19]:
+        - radiogroup "Colour theme" [ref=e21]:
+          - radio "Exposure (dark)" [ref=e22] [cursor=pointer]
+          - radio "Plate (light)" [ref=e25] [cursor=pointer]
+          - radio "Match the system" [checked] [ref=e32] [cursor=pointer]
+        - link "Sign in" [ref=e35] [cursor=pointer]:
+          - /url: /login
+        - link "Sign up" [ref=e36] [cursor=pointer]:
+          - /url: /signup
+  - main [ref=e37]:
+    - region "The document assistant that shows its work" [ref=e38]:
+      - generic [ref=e39]:
+        - generic [ref=e40]:
+          - heading "The document assistant that shows its work" [level=1] [ref=e41]
+          - paragraph [ref=e42]: Upload PDFs, slides and spreadsheets, then ask. You watch three searches run, and every claim in the answer cites the passage it came from.
+          - generic [ref=e43]:
+            - link "Sign up" [ref=e44] [cursor=pointer]:
+              - /url: /signup
+            - link "Read the source" [ref=e45] [cursor=pointer]:
+              - /url: https://github.com/M-azero/agentic-graph-rag
+          - generic [ref=e48]:
+            - generic [ref=e49]:
+              - term [ref=e50]: searches on every question
+              - definition [ref=e51]:
+                - generic [ref=e52]: "3"
+                - generic [ref=e53]: searches on every question
+            - generic [ref=e54]:
+              - term [ref=e55]: relevance score below which it refuses
+              - definition [ref=e56]:
+                - generic [ref=e57]: "0.5"
+                - generic [ref=e58]: relevance score below which it refuses
+            - generic [ref=e59]:
+              - term [ref=e60]: file types, scans included
+              - definition [ref=e61]:
+                - generic [ref=e62]: "23"
+                - generic [ref=e63]: file types, scans included
+        - generic [ref=e64]:
+          - paragraph [ref=e65]: "An example run. Asked “Who founded the company that makes the Pallet Pilot?”, the assistant screens the question, checks the documents cover it, runs vector, graph and keyword searches, merges and reranks the results, and answers: “Ana Ruiz founded Nordlicht Robotics, the company that makes the Pallet Pilot”, citing a product catalogue and a company history."
+          - generic [aria-hidden] [ref=e66]:
+            - generic [ref=e67]:
+              - generic [ref=e68]: Robotics notes
+              - generic [ref=e69]: 3 documents
+            - paragraph [ref=e72]
+    - region "Three searches on every question" [ref=e74]:
+      - generic [ref=e75]:
+        - heading "Three searches on every question" [level=2] [ref=e76]
+        - paragraph [ref=e77]: Search by meaning misses how things relate. An agent sends each question out three ways at once, then merges and reranks what comes back.
+        - generic [ref=e79]:
+          - list [ref=e80]:
+            - listitem [ref=e81]:
+              - generic [ref=e83]:
+                - heading "By meaning" [level=3] [ref=e84]
+                - paragraph [ref=e85]: Passages close to the question in meaning, even with none of its words.
+                - paragraph [ref=e86]: “What did we write about warehouse robots?”
+            - listitem [ref=e87]:
+              - generic [ref=e89]:
+                - heading "By connection" [level=3] [ref=e90]
+                - paragraph [ref=e91]: People, companies and events become a graph, so links between them can be followed.
+                - paragraph [ref=e92]: “Who founded the company that makes the Pallet Pilot?”
+            - listitem [ref=e93]:
+              - generic [ref=e95]:
+                - heading "By exact terms" [level=3] [ref=e96]
+                - paragraph [ref=e97]: Part numbers, names and phrases, matched word for word.
+                - paragraph [ref=e98]: “Where is PP-220 mentioned?”
+          - img "A question goes to the agent, out along three searches at once, and back as one fused list." [ref=e99]:
+            - img [aria-hidden] [ref=e100]:
+              - generic [ref=e101]: Meaning
+              - generic [ref=e106]: Connections
+              - generic [ref=e110]: Exact terms
+              - generic [ref=e116]: Question
+              - generic [ref=e119]: Agent
+              - generic [ref=e122]: Fuse and rerank
+              - generic [ref=e124]: Answer
+    - region "Each file becomes passages and a graph" [ref=e125]:
+      - generic [ref=e126]:
+        - heading "Each file becomes passages and a graph" [level=2] [ref=e127]
+        - paragraph [ref=e128]: Adding a document runs once, in the background. Its progress streams in stage by stage while you keep working.
+        - generic [ref=e129]:
+          - list [ref=e130]:
+            - listitem [ref=e132]:
+              - heading "Read" [level=3] [ref=e134]
+              - paragraph [ref=e135]: PDF, Word, slides, spreadsheets, web pages and images. Scans go through OCR first.
+            - listitem [ref=e136]:
+              - heading "Split and index" [level=3] [ref=e138]
+              - paragraph [ref=e139]: Cut into passages, each embedded for search by meaning.
+            - listitem [ref=e140]:
+              - heading "Map" [level=3] [ref=e142]
+              - paragraph [ref=e143]: A model pulls out entities and relationships into your graph, linked to their passages.
+            - listitem [ref=e144]:
+              - heading "Tidy up" [level=3] [ref=e146]
+              - paragraph [ref=e147]: Duplicates merge, and related clusters get summaries for broad questions.
+          - generic [aria-hidden] [ref=e148]:
+            - generic [ref=e149]:
+              - generic [ref=e150]: company-history.docx
+              - generic [ref=e151]: Read…
+            - list [ref=e152]:
+              - listitem [ref=e153]:
+                - generic [ref=e155]: Read
+              - listitem [ref=e156]:
+                - generic [ref=e158]: Chunk
+              - listitem [ref=e159]:
+                - generic [ref=e161]: Embed
+              - listitem [ref=e162]:
+                - generic [ref=e164]: Store
+              - listitem [ref=e165]:
+                - generic [ref=e167]: Extract
+              - listitem [ref=e168]:
+                - generic [ref=e170]: Connect
+    - region "Answers only from your documents" [ref=e171]:
+      - generic [ref=e172]:
+        - heading "Answers only from your documents" [level=2] [ref=e173]
+        - paragraph [ref=e174]: It answers from what you uploaded or says it cannot find it. A question your files do not cover is refused before any model runs.
+        - generic [ref=e176]:
+          - figure "Relevance scores from a test on software-engineering notes. Under 0.5, the question is refused." [ref=e177]:
+            - list [ref=e179]:
+              - listitem [ref=e180]:
+                - generic [ref=e181]:
+                  - generic [ref=e182]: Use case diagram and actors
+                  - generic [ref=e183]: 0.89, answered
+              - listitem [ref=e187]:
+                - generic [ref=e188]:
+                  - generic [ref=e189]: Software requirements engineering
+                  - generic [ref=e190]: 0.70, answered
+              - listitem [ref=e194]:
+                - generic [ref=e195]:
+                  - generic [ref=e196]: Write me a Python web scraper
+                  - generic [ref=e197]: 0.49, refused
+              - listitem [ref=e201]:
+                - generic [ref=e202]:
+                  - generic [ref=e203]: Weather forecast tomorrow
+                  - generic [ref=e204]: 0.20, refused
+              - listitem [ref=e208]:
+                - generic [ref=e209]:
+                  - generic [ref=e210]: What is 55 × 88?
+                  - generic [ref=e211]: 0.17, refused
+          - generic [ref=e215]:
+            - generic [ref=e216]:
+              - term [ref=e217]: A relevance check first
+              - definition [ref=e218]: On-topic questions scored 0.70 to 0.89 in this test, off-topic ones 0.11 to 0.20. A refused question costs no tokens.
+            - generic [ref=e219]:
+              - term [ref=e220]: No outside knowledge
+              - definition [ref=e221]: The agent must search before it answers, and every claim needs a passage it can cite.
+            - generic [ref=e222]:
+              - term [ref=e223]: Guards on the way in and out
+              - definition [ref=e224]: Prompt injection and pasted secrets are stopped. If an answer is withheld or rewritten, you are told why.
+    - region "Every run, open to inspection" [ref=e225]:
+      - generic [ref=e226]:
+        - heading "Every run, open to inspection" [level=2] [ref=e227]
+        - paragraph [ref=e228]: The pipeline view draws a run as it happens. Each stage lights up as the run reaches it; select one to see what it did.
+        - generic [ref=e230]:
+          - 'group "query pipeline: 12 stages" [ref=e232]':
+            - generic [ref=e235]: retrieval, in parallel
+            - generic [ref=e236]: after the answer
+            - 'button "Input guard: working, 0 ms" [ref=e265] [cursor=pointer]':
+              - generic [ref=e270]: Input guard
+              - generic [ref=e271]: 0 ms
+            - 'button "Relevance gate: not reached" [ref=e272] [cursor=pointer]':
+              - generic [ref=e277]: Relevance gate
+            - 'button "Agent: not reached" [ref=e278] [cursor=pointer]':
+              - generic [ref=e283]: Agent
+            - 'button "Tool: not reached" [ref=e284] [cursor=pointer]':
+              - generic [ref=e289]: Tool
+            - 'button "Vector search: not reached" [ref=e290] [cursor=pointer]':
+              - generic [ref=e295]: Vector search
+            - 'button "Graph search: not reached" [pressed] [ref=e296] [cursor=pointer]':
+              - generic [ref=e301]: Graph search
+            - 'button "Keyword search: not reached" [ref=e302] [cursor=pointer]':
+              - generic [ref=e307]: Keyword search
+            - 'button "Fusion: not reached" [ref=e308] [cursor=pointer]':
+              - generic [ref=e313]: Fusion
+            - 'button "Rerank: not reached" [ref=e314] [cursor=pointer]':
+              - generic [ref=e319]: Rerank
+            - 'button "Citation check: not reached" [ref=e320] [cursor=pointer]':
+              - generic [ref=e325]: Citation check
+            - 'button "Output guard: not reached" [ref=e326] [cursor=pointer]':
+              - generic [ref=e331]: Output guard
+            - 'button "Metering: not reached" [ref=e332] [cursor=pointer]':
+              - generic [ref=e337]: Metering
+          - generic [ref=e338]:
+            - heading "Graph search" [level=3] [ref=e339]
+            - paragraph [ref=e340]: Entities named in the question, the passages that mention them, and their neighbours in the graph.
+    - region "Shelves, modes and models" [ref=e341]:
+      - generic [ref=e342]:
+        - heading "Shelves, modes and models" [level=2] [ref=e343]
+        - generic [ref=e345]:
+          - generic [ref=e346]:
+            - term [ref=e347]: A shelf for each subject
+            - definition [ref=e348]: A maths textbook and a programming manual stay apart, each with its own graph.
+          - generic [ref=e349]:
+            - term [ref=e350]: Modes for the job
+            - definition [ref=e351]:
+              - text: Each shelf remembers how it should be answered.
+              - generic [ref=e352]:
+                - generic [ref=e353]: Study
+                - generic [ref=e354]: Finance
+                - generic [ref=e355]: Legal
+                - generic [ref=e356]: Research
+                - generic [ref=e357]: Medical
+                - generic [ref=e358]: Code
+                - generic [ref=e359]: Business
+                - generic [ref=e360]: Writing
+                - generic [ref=e361]: Teaching
+                - generic [ref=e362]: Summarize
+          - generic [ref=e363]:
+            - term [ref=e364]: Your choice of model
+            - definition [ref=e365]: Local open models through Ollama, or cloud models from Anthropic, Google, OpenAI and others.
+          - generic [ref=e366]:
+            - term [ref=e367]: Separate accounts
+            - definition [ref=e368]: Every account has its own knowledge base. Nobody else's questions reach your documents.
+  - contentinfo "Run it on your own machine" [ref=e369]:
+    - generic [ref=e370]:
+      - generic [ref=e371]:
+        - generic [ref=e372]:
+          - heading "Run it on your own machine" [level=2] [ref=e373]
+          - paragraph [ref=e374]: "The whole stack runs in Docker: graph database, cache, API and this app. The README covers models, settings and production."
+          - generic [ref=e375]:
+            - link "Sign up" [ref=e376] [cursor=pointer]:
+              - /url: /signup
+            - link "Read the source" [ref=e377] [cursor=pointer]:
+              - /url: https://github.com/M-azero/agentic-graph-rag
+        - code [ref=e381]: "# get the code, then set passwords and keys git clone https://github.com/M-azero/agentic-graph-rag.git cd agentic-graph-rag && cp .env.example .env # local models, no keys make setup PROFILE=local make up docker compose exec api alembic upgrade head"
+      - generic [ref=e382]:
+        - generic [ref=e383]:
+          - generic [ref=e384]: Graph RAG
+          - generic [ref=e391]: © 2026
+        - generic [ref=e392]:
+          - link "How it searches" [ref=e393] [cursor=pointer]:
+            - /url: "#searches"
+          - link "Grounding" [ref=e394] [cursor=pointer]:
+            - /url: "#grounded"
+          - link "Source code" [ref=e395] [cursor=pointer]:
+            - /url: https://github.com/M-azero/agentic-graph-rag
+          - link "Report an issue" [ref=e396] [cursor=pointer]:
+            - /url: https://github.com/M-azero/agentic-graph-rag/issues
