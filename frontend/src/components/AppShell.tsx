@@ -1,47 +1,35 @@
 import clsx from "clsx";
-import {
-  GitBranch,
-  LogOut,
-  MessageSquare,
-  Monitor,
-  Moon,
-  Sun,
-  UserCircle,
-} from "lucide-react";
+import { LogOut, Monitor, Moon, Sun, UserRound } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 
-import { Button, Wordmark } from "./ui";
+import { NebulaField } from "./NebulaField";
+import { Wordmark } from "./ui";
 import { useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
 
 const THEMES = [
-  { value: "light", icon: Sun, label: "Light" },
-  { value: "dark", icon: Moon, label: "Dark" },
-  { value: "system", icon: Monitor, label: "System" },
+  { value: "dark", icon: Moon, label: "Exposure (dark)" },
+  { value: "light", icon: Sun, label: "Plate (light)" },
+  { value: "system", icon: Monitor, label: "Match the system" },
 ] as const;
 
-function ThemeToggle() {
+export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
   return (
-    <div
-      className="flex rounded-full bg-raised p-0.5"
-      role="radiogroup"
-      aria-label="Color theme"
-    >
+    <div className="flex rounded-full bg-line/[0.07] p-0.5" role="radiogroup" aria-label="Colour theme">
       {THEMES.map(({ value, icon: Icon, label }) => (
         <button
           key={value}
+          type="button"
           role="radio"
           aria-checked={theme === value}
           aria-label={label}
           title={label}
           onClick={() => setTheme(value)}
           className={clsx(
-            "rounded-full p-1.5 transition-colors",
-            theme === value
-              ? "bg-surface text-accent shadow-card"
-              : "text-muted hover:text-body",
+            "rounded-full p-1.5 transition-colors duration-150",
+            theme === value ? "bg-plate text-strong shadow-panel" : "text-muted hover:text-strong",
           )}
         >
           <Icon className="h-3.5 w-3.5" />
@@ -51,18 +39,17 @@ function ThemeToggle() {
   );
 }
 
-function NavItem({ to, icon, children }: { to: string; icon: ReactNode; children: ReactNode }) {
+function NavItem({ to, children }: { to: string; children: ReactNode }) {
   return (
     <NavLink
       to={to}
       className={({ isActive }) =>
         clsx(
-          "inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-medium transition-colors",
-          isActive ? "bg-accent/15 text-strong" : "text-muted hover:text-body",
+          "rounded-full px-3 py-1.5 text-sm font-medium transition-colors duration-150",
+          isActive ? "bg-line/[0.09] text-strong" : "text-muted hover:text-strong",
         )
       }
     >
-      {icon}
       {children}
     </NavLink>
   );
@@ -74,9 +61,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  // Close on any press outside the menu. A full-screen click-away layer would
-  // be trapped inside the glass header (backdrop-filter makes it the containing
-  // block for fixed children), so this listens on the document instead.
   useEffect(() => {
     if (!menuOpen) return;
     const onDown = (e: PointerEvent) => {
@@ -97,53 +81,64 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className="flex h-full flex-col gap-3 p-3">
-      <header className="glass relative z-30 flex h-14 shrink-0 items-center gap-3 rounded-xl px-4">
-        <Link to="/chat" aria-label={__APP_NAME__}>
+    <div className="flex h-full flex-col gap-2 p-2 sm:p-3">
+      <NebulaField calm={0.7} />
+
+      <header className="relative z-30 flex h-12 shrink-0 items-center gap-2 px-1 sm:gap-4 sm:px-2">
+        <Link to="/chat" aria-label={`${__APP_NAME__}, home`} className="rounded-md">
           <Wordmark className="[&>span:last-child]:hidden sm:[&>span:last-child]:inline" />
         </Link>
 
-        {/* No link to the admin console here. It is a separate app at /admin,
-            and an operator navigates to it directly — putting an entry point in
-            the end-user chrome would advertise the surface to every visitor who
-            reads the markup, for the sake of one URL an admin already knows. */}
-        <nav className="ml-2 flex items-center gap-1">
-          <NavItem to="/chat" icon={<MessageSquare className="h-3.5 w-3.5" />}>
-            Chat
-          </NavItem>
-          <NavItem to="/pipeline" icon={<GitBranch className="h-3.5 w-3.5" />}>
-            Pipeline
-          </NavItem>
+        {/* No link to the admin console here: it is a separate app at /admin,
+            and advertising it in the end-user chrome serves nobody. */}
+        <nav aria-label="Main" className="flex items-center gap-0.5">
+          <NavItem to="/chat">Chat</NavItem>
+          <NavItem to="/pipeline">Pipeline</NavItem>
+          <NavItem to="/account">Account</NavItem>
         </nav>
 
         <div className="ml-auto flex items-center gap-2">
-          <ThemeToggle />
+          <div className="hidden sm:block">
+            <ThemeToggle />
+          </div>
           <div ref={menuRef} className="relative">
             <button
+              type="button"
               onClick={() => setMenuOpen((v) => !v)}
-              className="flex items-center gap-2 rounded-full px-2.5 py-1.5 text-sm text-muted transition-colors hover:bg-raised hover:text-body"
+              className="flex h-8 items-center gap-2 rounded-full px-2 text-sm text-muted transition-colors hover:bg-line/[0.07] hover:text-strong"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
+              aria-label="Your account"
             >
-              <UserCircle className="h-4 w-4" />
-              <span className="hidden max-w-[16ch] truncate sm:block">{me?.email}</span>
+              <UserRound className="h-4 w-4" />
+              <span className="hidden max-w-[18ch] truncate lg:block">{me?.email}</span>
             </button>
 
             {menuOpen && (
-              <div className="glass-pop absolute right-0 z-50 mt-2 w-52 rounded-lg p-1 animate-slide-up">
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-50 mt-1.5 w-60 origin-top-right rounded-lg border border-line/15 bg-plate p-1 shadow-lift animate-slide-in-up"
+              >
+                <p className="truncate px-2.5 pb-2 pt-1.5 text-xs text-muted">{me?.email}</p>
+                <div className="px-2.5 pb-2 sm:hidden">
+                  <ThemeToggle />
+                </div>
                 <Link
+                  role="menuitem"
                   to="/account"
                   onClick={() => setMenuOpen(false)}
-                  className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-body hover:bg-raised"
+                  className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-body hover:bg-line/[0.06] hover:text-strong"
                 >
-                  <UserCircle className="h-3.5 w-3.5" />
-                  Account &amp; usage
+                  <UserRound className="h-4 w-4" />
+                  Usage and settings
                 </Link>
                 <button
+                  type="button"
+                  role="menuitem"
                   onClick={handleSignOut}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm text-body hover:bg-raised"
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm text-body hover:bg-line/[0.06] hover:text-strong"
                 >
-                  <LogOut className="h-3.5 w-3.5" />
+                  <LogOut className="h-4 w-4" />
                   Sign out
                 </button>
               </div>
@@ -152,9 +147,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <main className="min-h-0 flex-1">{children}</main>
+      <main className="relative min-h-0 flex-1">{children}</main>
     </div>
   );
 }
-
-export { Button };

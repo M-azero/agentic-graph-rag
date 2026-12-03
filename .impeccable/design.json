@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-03T17:30:00Z",
+  "title": "Design System: Graph RAG",
+  "extensions": {
+    "colorMeta": {
+      "exposure-void": { "role": "neutral", "displayName": "Deep Space", "canonical": "rgb(5 10 15)", "tonalRamp": ["#020406", "#050a0f", "#0c131a", "#141e27", "#24323d", "#3e505c", "#6f828c", "#a8c4ce"] },
+      "exposure-plate": { "role": "neutral", "displayName": "Plate", "canonical": "rgb(12 19 26)", "tonalRamp": ["#050a0f", "#0c131a", "#141e27", "#1d2a35", "#2b3a46", "#43535f", "#6d7d87", "#a3b2ba"] },
+      "exposure-starlight": { "role": "primary", "displayName": "Starlight", "canonical": "rgb(242 247 245)", "tonalRamp": ["#1b2023", "#343b3f", "#566064", "#7d878b", "#a5afb2", "#c9d2d3", "#e3eaea", "#f2f7f5"] },
+      "exposure-oiii": { "role": "secondary", "displayName": "OIII Teal", "canonical": "rgb(9 179 166)", "tonalRamp": ["#00211e", "#003d38", "#005e56", "#008177", "#09b3a6", "#4fcfc3", "#93e3db", "#d3f5f1"] },
+      "exposure-halpha": { "role": "secondary", "displayName": "H-alpha Amber", "canonical": "rgb(211 136 36)", "tonalRamp": ["#2a1500", "#482600", "#6a3a02", "#9c5906", "#d38824", "#e6a85a", "#f2c994", "#faead4"] },
+      "exposure-sii": { "role": "tertiary", "displayName": "SII Rose", "canonical": "rgb(213 99 143)", "tonalRamp": ["#2c0817", "#4d1129", "#701c3e", "#a52f63", "#d5638f", "#e38fb0", "#efbcd0", "#f9e5ed"] },
+      "exposure-ink-strong": { "role": "neutral", "displayName": "Ink Strong", "canonical": "rgb(236 243 244)" },
+      "exposure-ink-body": { "role": "neutral", "displayName": "Ink Body", "canonical": "rgb(194 208 213)" },
+      "exposure-ink-muted": { "role": "neutral", "displayName": "Ink Muted", "canonical": "rgb(132 152 161)" },
+      "negative-void": { "role": "neutral", "displayName": "Clear Emulsion", "canonical": "rgb(236 239 235)" },
+      "negative-starlight": { "role": "primary", "displayName": "Printed Star", "canonical": "rgb(12 22 28)" },
+      "negative-oiii": { "role": "secondary", "displayName": "OIII Teal (negative)", "canonical": "rgb(0 143 134)" },
+      "negative-halpha": { "role": "secondary", "displayName": "H-alpha Amber (negative)", "canonical": "rgb(156 89 6)" },
+      "negative-sii": { "role": "tertiary", "displayName": "SII Rose (negative)", "canonical": "rgb(165 47 99)" }
+    },
+    "typographyMeta": {
+      "display-wide": { "displayName": "Display Wide", "purpose": "The landing hero only." },
+      "display": { "displayName": "Display", "purpose": "Landing section headings, app page titles, the chat intro." },
+      "title": { "displayName": "Title", "purpose": "Panel titles." },
+      "body": { "displayName": "Body", "purpose": "Answers, descriptions, forms; answers capped at 68ch." },
+      "label": { "displayName": "Label", "purpose": "Captions, readouts, chips, axis ticks; sentence case." },
+      "mono": { "displayName": "Mono", "purpose": "Literal machine text only: code, source paths, payload keys." }
+    },
+    "shadows": [
+      { "name": "panel", "value": "0 1px 0 rgb(var(--line) / 0.06) inset, 0 18px 40px -24px rgb(var(--shade) / 0.7)", "purpose": "Every plate at rest." },
+      { "name": "lift", "value": "0 24px 64px -20px rgb(var(--shade) / 0.85)", "purpose": "The one plate above the page: auth card, landing app frame, overlays." }
+    ],
+    "motion": [
+      { "name": "ease-out", "value": "cubic-bezier(0.23, 1, 0.32, 1)", "purpose": "Entrances, state changes, the draft fixing to full contrast (280ms)." },
+      { "name": "ease-in-out", "value": "cubic-bezier(0.77, 0, 0.175, 1)", "purpose": "On-screen movement; the withdrawn draft collapsing (700ms)." },
+      { "name": "ease-drawer", "value": "cubic-bezier(0.32, 0.72, 0, 1)", "purpose": "Side panels sliding in from the right (320ms); out in 200ms the same way." },
+      { "name": "develop", "value": "420ms ease-out, opacity 0.25 + blur 3px to 1", "purpose": "A new answer or rewrite developing in." },
+      { "name": "twinkle", "value": "opacity 1 to 0.45, looping", "purpose": "A stage that is working; removed under reduced motion." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one solid starlight action per view.",
+      "html": "<button class=\"ds-btn-primary\">Create key</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 0; border-radius: 9px; background: rgb(var(--star, 242 247 245)); color: rgb(var(--star-ink, 5 10 15)); font: 500 13px/20px 'Archivo Variable', Archivo, system-ui, sans-serif; cursor: pointer; transition: background-color 150ms ease, transform 150ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-primary:hover { background: rgb(var(--star, 242 247 245) / 0.9); } .ds-btn-primary:active { transform: translateY(1px); } .ds-btn-primary:focus-visible { outline: 2px solid rgb(var(--star, 242 247 245) / 0.85); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Every other action: raised plate with a hairline edge.",
+      "html": "<button class=\"ds-btn-secondary\">Watch it again</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid rgb(var(--line, 168 196 206) / 0.15); border-radius: 9px; background: rgb(var(--plate-2, 20 30 39)); color: rgb(var(--ink-strong, 236 243 244)); font: 500 13px/20px 'Archivo Variable', Archivo, system-ui, sans-serif; cursor: pointer; transition: border-color 150ms ease, transform 150ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-secondary:hover { border-color: rgb(var(--line, 168 196 206) / 0.3); } .ds-btn-secondary:active { transform: translateY(1px); } .ds-btn-secondary:focus-visible { outline: 2px solid rgb(var(--star, 242 247 245) / 0.85); outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Plate-coloured field; focus shifts the border to starlight.",
+      "html": "<input class=\"ds-input\" placeholder=\"What is this key for?\" />",
+      "css": ".ds-input { width: 280px; height: 40px; padding: 0 12px; border: 1px solid rgb(var(--line, 168 196 206) / 0.15); border-radius: 9px; background: rgb(var(--plate, 12 19 26)); color: rgb(var(--ink-strong, 236 243 244)); font: 400 13px/20px 'Archivo Variable', Archivo, system-ui, sans-serif; transition: border-color 150ms ease; } .ds-input::placeholder { color: rgb(var(--ink-muted, 132 152 161)); } .ds-input:hover { border-color: rgb(var(--line, 168 196 206) / 0.25); } .ds-input:focus { outline: none; border-color: rgb(var(--star, 242 247 245) / 0.6); }"
+    },
+    {
+      "name": "Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Pill for file names, modes and pickers.",
+      "html": "<span class=\"ds-chip\">company-history.docx</span>",
+      "css": ".ds-chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 9999px; background: rgb(var(--line, 168 196 206) / 0.07); color: rgb(var(--ink-body, 194 208 213)); font: 500 11px/15px 'Archivo Variable', Archivo, system-ui, sans-serif; }"
+    },
+    {
+      "name": "Plate",
+      "kind": "card",
+      "refersTo": "plate",
+      "description": "The working surface over the nebula: opaque, hairline edge, offset shadow.",
+      "html": "<section class=\"ds-plate\"><h2 class=\"ds-plate-title\">Limits</h2><p class=\"ds-plate-hint\">Limits reset on their own.</p></section>",
+      "css": ".ds-plate { width: 320px; padding: 20px; border: 1px solid rgb(var(--line, 168 196 206) / 0.1); border-radius: 16px; background: rgb(var(--plate, 12 19 26)); box-shadow: 0 1px 0 rgb(var(--line, 168 196 206) / 0.06) inset, 0 18px 40px -24px rgb(var(--shade, 0 3 6) / 0.7); } .ds-plate-title { margin: 0; font: 600 15px/24px 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 110%; color: rgb(var(--ink-strong, 236 243 244)); } .ds-plate-hint { margin: 4px 0 0; font: 400 13px/20px 'Archivo Variable', Archivo, system-ui, sans-serif; color: rgb(var(--ink-muted, 132 152 161)); }"
+    },
+    {
+      "name": "Navigation",
+      "kind": "nav",
+      "description": "Wordmark, then pills; the active pill sits on a hairline fill.",
+      "html": "<nav class=\"ds-nav\"><span class=\"ds-nav-mark\"><svg viewBox=\"-12 -12 24 24\" width=\"20\" height=\"20\"><g stroke=\"currentColor\" stroke-linecap=\"round\"><line x1=\"-11\" x2=\"11\" stroke-width=\"1.4\" transform=\"rotate(90)\"/><line x1=\"-11\" x2=\"11\" stroke-width=\"1.4\" transform=\"rotate(150)\"/><line x1=\"-11\" x2=\"11\" stroke-width=\"1.4\" transform=\"rotate(210)\"/></g><circle r=\"3.2\" fill=\"currentColor\"/></svg>Graph RAG</span><a class=\"ds-nav-item ds-nav-active\" href=\"#\">Chat</a><a class=\"ds-nav-item\" href=\"#\">Pipeline</a><a class=\"ds-nav-item\" href=\"#\">Account</a></nav>",
+      "css": ".ds-nav { display: flex; align-items: center; gap: 4px; font: 500 13px/20px 'Archivo Variable', Archivo, system-ui, sans-serif; } .ds-nav-mark { display: inline-flex; align-items: center; gap: 8px; margin-right: 12px; color: rgb(var(--ink-strong, 236 243 244)); font-weight: 650; font-stretch: 120%; font-size: 17px; } .ds-nav-item { padding: 6px 12px; border-radius: 9999px; color: rgb(var(--ink-muted, 132 152 161)); text-decoration: none; transition: color 150ms ease, background-color 150ms ease; } .ds-nav-item:hover { color: rgb(var(--ink-strong, 236 243 244)); } .ds-nav-active { background: rgb(var(--line, 168 196 206) / 0.08); color: rgb(var(--ink-strong, 236 243 244)); } .ds-nav-item:focus-visible { outline: 2px solid rgb(var(--star, 242 247 245) / 0.85); outline-offset: 2px; }"
+    },
+    {
+      "name": "Run Strip Station",
+      "kind": "custom",
+      "description": "One stage of a live run: a star that ignites while working, then settles.",
+      "html": "<div class=\"ds-station\"><svg viewBox=\"-12 -12 24 24\" width=\"28\" height=\"28\" class=\"ds-station-star\"><g stroke=\"currentColor\" stroke-linecap=\"round\" stroke-width=\"1\"><line x1=\"-10\" x2=\"10\" transform=\"rotate(90)\"/><line x1=\"-10\" x2=\"10\" transform=\"rotate(150)\"/><line x1=\"-10\" x2=\"10\" transform=\"rotate(210)\"/><line x1=\"-5\" x2=\"5\" stroke-opacity=\"0.6\"/></g><circle r=\"2.6\" fill=\"currentColor\"/></svg><span class=\"ds-station-label\">Agent</span><span class=\"ds-station-readout\">all three</span></div>",
+      "css": ".ds-station { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; color: rgb(var(--star, 242 247 245)); font-family: 'Archivo Variable', Archivo, system-ui, sans-serif; } .ds-station-star { animation: ds-twinkle 1.4s ease-in-out infinite; } .ds-station-label { font-size: 11px; line-height: 15px; color: rgb(var(--ink-strong, 236 243 244)); } .ds-station-readout { font-size: 11px; line-height: 15px; color: rgb(var(--ink-muted, 132 152 161) / 0.8); font-variant-numeric: tabular-nums; } @keyframes ds-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } } @media (prefers-reduced-motion: reduce) { .ds-station-star { animation: none; } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Narrowband Astrophotography",
+    "overview": "The interface is a long exposure of a nebula taken through three narrowband filters. Each filter records one emission line, and each line stands for one way the assistant searches: OIII teal is meaning (the vector search), H-alpha amber is connections (the graph search), SII rose is exact terms (the keyword search). When the three are fused, the result is starlight, so starlight is the brightest thing on any screen: the primary action, the focus ring, the fused answer. The colours are data. They appear where a search leg is working or where its results are shown, and nowhere for decoration.\n\nTwo exposures of one sky make the two themes. The dark theme, Exposure, is the processed image: deep space with emission gas in the margins. The light theme, Negative, is the glass-plate negative astronomers measured from: clear emulsion with the sky printed dark, so stars and primary actions invert to ink. Over either sky, the work happens on plates: solid panels with a hairline edge and an offset shadow. Nothing is frosted glass and nothing glows.\n\nMotion tells the run. A stage that starts working ignites as a star with diffraction spikes, then settles to a steady point. Streamed text is set slightly dim while it is a draft and brightens to full contrast once the output guard confirms it. A withdrawn draft blurs and collapses away. The WebGL nebula behind the page pulses faintly in the colour of each search as it runs.",
+    "keyCharacteristics": [
+      "Three emission colours, each tied to one search leg; starlight for what is fused and for primary actions.",
+      "Solid plates over a living nebula; the calm reading column sits in a darker band of gas.",
+      "Archivo Variable throughout, with its width axis carrying hierarchy (wide cuts for display, normal width for reading).",
+      "Streaming is visible: stages light up, drafts develop, and confirmed text is fixed.",
+      "Every chart colour is validated for both themes and colour-blind separation."
+    ],
+    "rules": [
+      { "name": "The Emission Line Rule", "body": "OIII, H-alpha and SII mean their search and nothing else. A teal button, an amber heading or a rose badge is a defect. If a colour cannot answer \"which search is this?\", it is ink or starlight.", "section": "colors" },
+      { "name": "The Starlight Rule", "body": "One element per view wears solid starlight: the primary action. Selection, focus and the running stage borrow it as an outline or a glint, never as a filled block.", "section": "colors" },
+      { "name": "The Validated Series Rule", "body": "The three lines are also the categorical chart palette, re-stepped to pass the dataviz validator (lightness band, chroma floor, colour-blind separation, 3:1 on the plate) in both themes. Any change to these values goes through the validator first.", "section": "colors" },
+      { "name": "The Ink Rule", "body": "Text never wears a series colour. Values, labels and legends stay in ink; a coloured dot beside them carries the identity.", "section": "colors" },
+      { "name": "The Width Axis Rule", "body": "Hierarchy comes from width and weight, not from a second typeface. Mono marks only literal machine text (paths, code, payload keys).", "section": "typography" },
+      { "name": "The Tabular Rule", "body": "Every number that updates in place (durations, counts, token totals, scores) is tabular, so a live readout never jitters.", "section": "typography" },
+      { "name": "The No Glass Rule", "body": "No backdrop blur, no translucent panels, no glowing borders. A plate is opaque; the nebula is seen around it, never through it.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do tie OIII teal, H-alpha amber and SII rose to the vector, graph and keyword searches, and use starlight for fused results and primary actions.",
+      "Do run `validate_palette.js` against both surfaces before changing any of the three channel values.",
+      "Do keep text in ink (strong, body, muted), with a coloured dot carrying a series' identity.",
+      "Do use the strong ease-out (`cubic-bezier(0.23, 1, 0.32, 1)`) for entrances, the drawer curve (`cubic-bezier(0.32, 0.72, 0, 1)`) for side panels, and make exits leave the way they came in.",
+      "Do animate only transform and opacity, and under reduced motion swap movement for a fade rather than removing feedback.",
+      "Do say severity in words (\"Close to the limit.\", \"Limit reached.\") next to the colour."
+    ],
+    "donts": [
+      "Don't use an emission colour for decoration, headings, buttons or badges.",
+      "Don't add glass, backdrop blur or glowing borders to plates.",
+      "Don't animate per token; tokens are batched once per animation frame and the text simply grows.",
+      "Don't set labels in tracked capitals, or use mono for anything but literal machine text.",
+      "Don't name a CSS class after a Tailwind utility (`fixed`, `static`, `hidden`): the draft states are `ink-developing` and `ink-fixed` for that reason."
+    ]
+  }
+}

@@ -39,7 +39,7 @@ export default function Signup() {
       footer={
         <>
           Already have one?{" "}
-          <Link to="/login" className="font-medium text-accent hover:underline">
+          <Link to="/login" className="font-medium text-strong underline decoration-line/30 underline-offset-[3px] hover:decoration-star">
             Sign in
           </Link>
         </>

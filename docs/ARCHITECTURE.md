@@ -89,6 +89,15 @@ required because `/query` streams over `astream`. The streaming path also emits
 `tool` events as the agent picks strategies, so the UI can show activity instead
 of sitting silent through retrieval.
 
+The answer itself streams token by token (`api/streaming.py`, fed by the live
+channel in `agent/live.py`), alongside `step` events from the run's tracer. The
+whole run still executes as one task, and the output guard still rules on the
+complete answer: one `final` event then carries the text that stands, and it
+always wins over what was streamed. A blocked draft is retracted on screen and a
+redacted one is rewritten; the transcript stores only the final text. Because a
+reader may glimpse a draft the guard later withdraws, anything shaped like an
+e-mail address or a credential is masked before it leaves the process.
+
 ## Observing a run — the pipeline inspector
 
 The retrieval path is deep: the work happens inside a compiled LangGraph that
@@ -117,11 +126,12 @@ fourth of the same kind.
 
 `api/routers/trace.py` runs a real query with a tracer bound and streams the
 steps as Server-Sent Events, then one `answer` event **after the output guard
-has cleared it** — so streaming the steps never weakens the block/redact
-guarantee that moved the answer itself off SSE. A traced run goes through the
-same quota enforcement and token accounting as `/query`; it is a real request,
-not a simulation. Ingestion is traced under its job id and read back by the page
-rather than streamed, because it runs off the request. `trace.enabled: false`
+has cleared it** — the inspector shows the answer only once it stands, while
+Chat streams drafts under the stream-then-retract rule described above. A
+traced run goes through the same quota enforcement and token accounting as `/query`; it is a real request,
+not a simulation. Ingestion runs off the request and is traced under its job id;
+`GET /ingest/{job_id}/events` follows that trace and streams its steps while the
+job runs, and the page reads the finished record back. `trace.enabled: false`
 returns 404 for the whole surface and binds no tracer.
 
 ## Why these choices
@@ -305,8 +315,9 @@ the end-user one. Everything a user needs is in the browser:
 
 - a **status bar** that polls `/ready` and shows API / Neo4j / Redis health,
 - a **drag-and-drop upload** that runs the ingest pipeline and streams per-file
-  progress (chunks and entities extracted),
-- a **streaming chat** that shows the exact sources behind each answer.
+  progress stage by stage (read, chunk, embed, store, extract, connect),
+- a **streaming chat** that writes each answer word by word while its pipeline
+  stages light up, then shows the exact sources behind it.
 
 So the full loop — add documents → ask → get a grounded, cited answer, while
 watching the system's health — is driven entirely from the served UI. Nothing

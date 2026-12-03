@@ -1,4 +1,3 @@
-import { AlertTriangle } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import type { LimitDetail } from "../../api";
@@ -20,28 +19,25 @@ const NAMES: Record<string, string> = {
 export function QuotaBanner({ detail }: { detail: LimitDetail }) {
   const name = NAMES[detail.limit] ?? detail.limit.replace(/_/g, " ");
   return (
-    <div className="flex items-start gap-2.5 rounded-lg border border-caution/20 bg-caution/10 px-3.5 py-3 text-sm">
-      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-caution" />
-      <div className="min-w-0">
-        <p className="font-medium text-strong">
-          You've used all {detail.max.toLocaleString()} {name}.
-        </p>
-        <p className="mt-0.5 text-muted">
-          {detail.retry_after > 0 ? (
-            <>Resets in {formatDuration(detail.retry_after)}. </>
-          ) : (
-            <>Free some space to continue. </>
-          )}
-          <Link to="/account" className="font-medium text-accent hover:underline">
-            View usage
-          </Link>
-        </p>
-      </div>
+    <div role="alert" className="rounded-lg border border-caution/30 bg-caution/[0.08] px-4 py-3 text-sm animate-develop">
+      <p className="font-medium text-strong">
+        You've used all {detail.max.toLocaleString()} {name}.
+      </p>
+      <p className="mt-0.5 text-muted">
+        {detail.retry_after > 0 ? (
+          <>Resets in {formatDuration(detail.retry_after)}. </>
+        ) : (
+          <>Free some space to continue. </>
+        )}
+        <Link to="/account" className="font-medium text-strong underline decoration-line/30 hover:decoration-star">
+          See your usage
+        </Link>
+      </p>
     </div>
   );
 }
 
-function formatDuration(seconds: number): string {
+export function formatDuration(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
   if (seconds < 3600) return `${Math.ceil(seconds / 60)} min`;
   if (seconds < 86400) return `${Math.ceil(seconds / 3600)} hours`;

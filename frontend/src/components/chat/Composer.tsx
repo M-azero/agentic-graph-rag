@@ -2,9 +2,19 @@ import { ArrowUp, Square } from "lucide-react";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 
 import type { ModelOption, PresetOption } from "../../api";
-import { Button, Select } from "../ui";
 
-const MAX_HEIGHT = 200;
+const MAX_HEIGHT = 220;
+
+const PICK =
+  "h-7 cursor-pointer appearance-none rounded-full bg-line/[0.07] pl-2.5 pr-6 text-xs text-body " +
+  "bg-no-repeat transition-colors hover:bg-line/[0.12] hover:text-strong focus:outline-none " +
+  "focus-visible:outline-2 disabled:opacity-50";
+
+const CHEVRON = {
+  backgroundImage:
+    "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M1 1l3 3 3-3' fill='none' stroke='%23889aa1' stroke-width='1.3'/%3E%3C/svg%3E\")",
+  backgroundPosition: "right 0.55rem center",
+};
 
 export function Composer({
   value,
@@ -18,6 +28,7 @@ export function Composer({
   model,
   onModelChange,
   models,
+  shelfName,
   disabled,
 }: {
   value: string;
@@ -33,12 +44,13 @@ export function Composer({
   model: string;
   onModelChange: (v: string) => void;
   models: ModelOption[];
+  shelfName: string;
   disabled?: boolean;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
   // Grow with the text, up to a point, then scroll — a fixed single line hides
-  // what you typed, and unbounded growth eats the transcript.
+  // what you typed, and unbounded growth eats the conversation.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -46,85 +58,94 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`;
   }, [value]);
 
+  // Back to the input when an answer finishes, so the next question is one
+  // keystroke away.
+  useEffect(() => {
+    if (!busy) ref.current?.focus({ preventScroll: true });
+  }, [busy]);
+
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // Enter sends, Shift+Enter breaks the line.
-    if (event.key === "Enter" && !event.shiftKey) {
+    // Enter sends, Shift+Enter breaks the line. Not while composing (IME).
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       if (!busy && value.trim()) onSend();
     }
   }
 
-  return (
-    <div>
-      {/* A border rather than a ring, and it thickens to the accent on focus.
-          Sitting on the canvas with no bar behind it, the input reads as part
-          of the conversation rather than a toolbar bolted to the bottom. */}
-      <div className="rounded-xl border border-border bg-surface shadow-card transition-shadow focus-within:border-accent/50 focus-within:shadow-glow">
-        <textarea
-          ref={ref}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={onKeyDown}
-          rows={1}
-          disabled={disabled}
-          placeholder="Ask about your documents…"
-          className="w-full resize-none bg-transparent px-4 py-3.5 text-base text-strong placeholder:text-muted focus:outline-none disabled:opacity-60"
-        />
+  const description = presets.find((p) => p.id === preset)?.description;
 
-        <div className="flex items-center gap-2 px-2.5 pb-2.5">
-          <Select
-            value={preset}
-            onChange={(e) => onPresetChange(e.target.value)}
-            aria-label="Mode"
-            title={presets.find((p) => p.id === preset)?.description}
-            className="h-7 !w-auto rounded-full py-0 text-xs"
+  return (
+    <div className="plate p-1.5 transition-[border-color] duration-200 focus-within:border-line/30">
+      <label htmlFor="composer" className="sr-only">
+        Ask {shelfName}
+      </label>
+      <textarea
+        id="composer"
+        ref={ref}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
+        rows={1}
+        disabled={disabled}
+        placeholder={`Ask ${shelfName} a question`}
+        className="block w-full resize-none bg-transparent px-3 pb-2 pt-2.5 text-base text-strong focus:outline-none disabled:opacity-60"
+      />
+
+      <div className="flex items-center gap-1.5 px-1.5 pb-1">
+        <select
+          value={preset}
+          onChange={(e) => onPresetChange(e.target.value)}
+          aria-label="Mode"
+          title={description}
+          className={PICK}
+          style={CHEVRON}
+        >
+          {presets.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+
+        {models.length > 1 && (
+          <select
+            value={model}
+            onChange={(e) => onModelChange(e.target.value)}
+            aria-label="Model"
+            className={PICK}
+            style={CHEVRON}
           >
-            {presets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.emoji} {p.label}
+            {models.map((m) => (
+              <option key={m.model} value={m.model}>
+                {m.label}
               </option>
             ))}
-          </Select>
+          </select>
+        )}
 
-          {models.length > 1 && (
-            <Select
-              value={model}
-              onChange={(e) => onModelChange(e.target.value)}
-              aria-label="Model"
-              className="h-7 !w-auto rounded-full py-0 text-xs"
+        <div className="ml-auto">
+          {busy ? (
+            <button
+              type="button"
+              onClick={onStop}
+              className="flex h-8 items-center gap-1.5 rounded-full border border-line/20 px-3 text-sm text-strong transition-colors hover:border-line/40"
             >
-              {models.map((m) => (
-                <option key={m.model} value={m.model}>
-                  {m.label}
-                </option>
-              ))}
-            </Select>
+              <Square className="h-2.5 w-2.5 fill-current" />
+              Stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSend}
+              disabled={!value.trim() || disabled}
+              aria-label="Send"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-star text-star-ink transition-[opacity,transform] duration-150 ease-out active:scale-[0.96] disabled:opacity-25"
+            >
+              <ArrowUp className="h-4 w-4" />
+            </button>
           )}
-
-          <div className="ml-auto">
-            {busy ? (
-              <Button size="sm" onClick={onStop} aria-label="Stop generating">
-                <Square className="h-3 w-3 fill-current" />
-                Stop
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={onSend}
-                disabled={!value.trim() || disabled}
-                aria-label="Send"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </Button>
-            )}
-          </div>
         </div>
       </div>
-
-      <p className="mt-2 text-center text-2xs text-muted">
-        Answers are grounded in your uploaded documents.
-      </p>
     </div>
   );
 }

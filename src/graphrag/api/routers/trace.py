@@ -23,40 +23,27 @@ from __future__ import annotations
 
 import asyncio
 import json
-import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sse_starlette.sse import EventSourceResponse
 
-from graphrag.agent.prompts import CLOSED_DOMAIN_REFUSAL
-from graphrag.agent.review.citations import source_key
 from graphrag.api.deps import AuthUser, get_container, get_current_user, get_db, get_query_service
 
-# The query path's own helpers, imported rather than reimplemented. A traced run
-# has to make the *same* decisions as an untraced one — the same guard, the same
-# gate, the same citation review — and a second copy of that logic here would
-# drift on the first change to either, which would make the inspector a picture
-# of a pipeline that no longer exists.
-from graphrag.api.routers.query import (
-    _REFUSAL,
-    _bill_step,
-    _gate,
-    _guard_input,
-    _guard_output,
-    _pick_model,
-    _review_citations,
-    _safety_info,
-)
-from graphrag.api.schemas import Source, TraceRunRequest
+# The query path itself, imported rather than reimplemented. A traced run has to
+# make the *same* decisions as an untraced one — the same guard, the same gate,
+# the same citation review — and a second copy of that logic here would drift on
+# the first change to either, which would make the inspector a picture of a
+# pipeline that no longer exists.
+from graphrag.api.routers.query import _pick_model, live_tracer, run_question
+from graphrag.api.schemas import TraceRunRequest
 from graphrag.container import Container
 from graphrag.core.logging import get_logger
 from graphrag.core.redact import safe_detail
 from graphrag.limits import enforce_message_limits
 from graphrag.pipelines import QueryService
 from graphrag.shelves import shelf_for_request
-from graphrag.trace import Tracer, use_tracer
 from graphrag.trace import steps as trace_steps
-from graphrag.usage import TokenMeter, estimate_tokens, record_answer_tokens
+from graphrag.trace import use_tracer
 
 router = APIRouter(tags=["trace"])
 log = get_logger(__name__)
@@ -78,18 +65,6 @@ def _require_enabled(container: Container) -> None:
     """404, not 403: with tracing off the surface should not advertise itself."""
     if not container.settings.trace.enabled:
         raise HTTPException(status_code=404, detail="Not Found")
-
-
-def _new_tracer(container: Container, pipeline: str, owner: str) -> Tracer:
-    cfg = container.settings.trace
-    return Tracer(
-        uuid.uuid4().hex[:12],
-        pipeline,
-        owner=owner,
-        include_text=cfg.include_text,
-        max_steps=cfg.max_steps,
-        max_preview_chars=cfg.max_preview_chars,
-    )
 
 
 # -- the diagram ---------------------------------------------------------------
@@ -175,84 +150,27 @@ async def trace_query(
     model = container.chat_model(chosen.provider, chosen.model) if chosen else None
     model_name = chosen.model if chosen else container.settings.llm.model
 
-    meter = TokenMeter()
-    guard = container.guardrails
-    reviewed = service.review_enabled
-    tracer = _new_tracer(
+    tracer = live_tracer(
         container,
-        trace_steps.REVIEW if reviewed else trace_steps.QUERY,
+        trace_steps.REVIEW if service.review_enabled else trace_steps.QUERY,
         user.tenant_id,
     )
 
     async def run() -> dict:
-        """The same sequence `/query` runs on its non-streaming branch."""
-        v_in = await _guard_input(guard, req.question)
-        if v_in is not None and v_in.blocked:
-            return {
-                "answer": v_in.refusal_message or _REFUSAL,
-                "sources": [],
-                "safety": _safety_info(v_in, "input"),
-                "outcome": "blocked",
-            }
-
-        if not await _gate(
-            service, req.question, container, user.tenant_id, meter, shelf.slug
-        ):
-            _bill_step(meter, refused="off_topic")
-            return {
-                "answer": CLOSED_DOMAIN_REFUSAL,
-                "sources": [],
-                "safety": None,
-                "outcome": "off_topic",
-            }
-
-        answer_for = service.areview if reviewed else service.aanswer
-        result = await answer_for(
-            req.question,
-            style=req.style,
+        """Exactly the pipeline `/query` runs — the same function, not a copy."""
+        done = await run_question(
+            request=request, container=container, service=service, user=user,
+            question=req.question, style=req.style, preset=preset, shelf=shelf.slug,
             # A throwaway thread, so inspecting a run never lands in a real
             # conversation's memory or its transcript.
             thread_id=f"trace-{tracer.trace_id}",
-            user_id=user.tenant_id,
-            model=model,
-            meter=meter,
-            shelf=shelf.slug,
-            preset=preset,
+            model=model, model_name=model_name, meta={"traced": True},
         )
-        answer, sources = result.answer, result.sources
-        billable_in = result.input_tokens
-        billable = result.output_tokens or estimate_tokens(answer)
-
-        sources, citations = _review_citations(answer, result)
-
-        safety = None
-        v_out = await _guard_output(guard, req.question, answer, sources)
-        if v_out is not None:
-            if v_out.blocked:
-                answer, sources, citations = (v_out.refusal_message or _REFUSAL), [], None
-            elif v_out.modified and v_out.sanitized_output is not None:
-                answer = v_out.sanitized_output
-            safety = _safety_info(v_out, "output")
-
-        _bill_step(meter, style=req.style, preset=preset, model=model_name)
-        await record_answer_tokens(
-            getattr(request.app.state, "usage", None),
-            container.redis,
-            tenant_id=user.tenant_id,
-            account_id=user.user_id,
-            tokens=billable,
-            input_tokens=billable_in,
-            meta={"style": req.style, "preset": preset, "traced": True},
-        )
-        cited = citations.cited if citations else frozenset()
         return {
-            "answer": answer,
-            "sources": [
-                Source.from_chunk(c, cited=source_key(c.source) in cited).model_dump()
-                for c in sources
-            ],
-            "safety": safety.model_dump() if safety else None,
-            "outcome": "ok",
+            "answer": done.answer,
+            "sources": done.source_payload(),
+            "safety": done.safety.model_dump() if done.safety else None,
+            "outcome": done.outcome,
         }
 
     async def events():

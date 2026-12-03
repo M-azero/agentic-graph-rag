@@ -79,6 +79,27 @@ class TraceStore:
             if owner:
                 self._index(owner, record)
 
+    def save_live(self, record: dict) -> None:
+        """Store a snapshot of a run that is still going.
+
+        The same key `save` writes, so `get` reads whichever is newest — but no
+        recent-runs entry: a list that gained a row on every snapshot would push
+        real runs off the end. The finished run is indexed by `save`, once.
+        """
+        trace_id = record.get("trace_id")
+        if not trace_id:
+            return
+        self._mem[trace_id] = record
+        self._mem.move_to_end(trace_id)
+        while len(self._mem) > _MEM_MAX:
+            self._mem.popitem(last=False)
+        if self._redis is None:
+            return
+        with contextlib.suppress(Exception):
+            blob = json.dumps(record)
+            if len(blob) <= _MAX_BYTES:
+                self._redis.setex(self._key(trace_id), self._ttl, blob)
+
     def _index(self, owner: str, record: dict) -> None:
         """Keep a short recent-runs list per owner, newest first."""
         entry = json.dumps(

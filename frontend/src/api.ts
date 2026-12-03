@@ -5,10 +5,11 @@
 // The admin console is a separate app with its own client (admin/src/api.ts),
 // so nothing here knows the /admin endpoints exist.
 //
-// Queries are answered in one response rather than streamed: the output guard
-// can block or redact an answer, and a streamed answer cannot be pulled back.
-// An SSE client lived here until the guard made it unusable — see `streamQuery`
-// in the history if streaming ever comes back.
+// Answers stream (`askLive`): steps and drafts arrive as the run goes, and one
+// `final` event carries the answer that cleared the output guard. The drafts
+// are provisional — the UI must always reconcile to `final`, which may retract
+// (blocked) or rewrite (redacted, revised) what was shown. See the header of
+// `src/graphrag/api/streaming.py` for the event contract.
 
 export interface Source {
   chunk_id: string;
@@ -16,6 +17,8 @@ export interface Source {
   snippet: string;
   score: number;
   retriever: string;
+  /** The answer actually cites this one (set on live and recent answers). */
+  cited?: boolean;
 }
 
 export interface SafetyInfo {
@@ -203,52 +206,6 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export interface QueryResult {
-  answer: string;
-  sources: Source[];
-  safety: SafetyInfo | null;
-}
-
-// Non-streaming query. Used when the server must fully enforce the output guard
-// (block / redact) before the answer is shown — a streamed answer can't be pulled
-// back, so hard enforcement needs the whole answer in one response. Trades
-// token-by-token rendering for a firm safety guarantee plus a verdict to display.
-export async function queryOnce(
-  question: string,
-  preset: string,
-  threadId: string,
-  model?: string,
-  signal?: AbortSignal,
-  shelfId?: string | null,
-): Promise<QueryResult> {
-  const res = await fetch(`${API}/query`, {
-    method: "POST",
-    credentials: "include",
-    headers: headers({ "Content-Type": "application/json" }),
-    body: JSON.stringify({
-      question,
-      preset,
-      thread_id: threadId,
-      stream: false,
-      ...(model ? { model } : {}),
-      // Only read for the first turn of a new conversation — after that the
-      // thread's own shelf wins, so a stale picker can't redirect a question.
-      ...(shelfId ? { shelf_id: shelfId } : {}),
-    }),
-    signal,
-  });
-  const data = await jsonOrThrow<{
-    answer: string;
-    sources: Source[];
-    safety: SafetyInfo | null;
-  }>(res);
-  return {
-    answer: data.answer,
-    sources: data.sources ?? [],
-    safety: data.safety ?? null,
-  };
-}
-
 // -- auth ---------------------------------------------------------------------
 
 export interface SessionInfo {
@@ -336,23 +293,52 @@ export const shelves = {
 
 // -- documents ----------------------------------------------------------------
 
-export async function uploadFile(
+/** Upload one file. XHR rather than fetch because fetch cannot report upload
+ *  progress, and a large PDF on a slow link is exactly when a bar matters. */
+export function uploadFile(
   file: File,
   shelfId?: string | null,
+  onProgress?: (fraction: number) => void,
+  signal?: AbortSignal,
 ): Promise<{ job_id: string }> {
   const form = new FormData();
   form.append("file", file);
   const query = shelfId ? `?shelf_id=${encodeURIComponent(shelfId)}` : "";
-  return request<{ job_id: string }>(`/ingest/upload${query}`, {
-    method: "POST",
-    body: form,
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API}/ingest/upload${query}`);
+    xhr.withCredentials = true;
+    for (const [k, v] of Object.entries(headers())) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress?.(e.loaded / e.total);
+    };
+    xhr.onerror = () => reject(new ApiError("Network error while uploading.", 0));
+    xhr.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
+    xhr.onload = () => {
+      // Route the response through the same error handling as every other
+      // call, so a 413 or a 429 with its quota detail reads identically.
+      const res = new Response(xhr.responseText || null, {
+        status: xhr.status,
+        statusText: xhr.statusText,
+        headers: { "Content-Type": "application/json" },
+      });
+      jsonOrThrow<{ job_id: string }>(res).then(resolve, reject);
+    };
+    signal?.addEventListener("abort", () => xhr.abort());
+    xhr.send(form);
   });
 }
 
-export const ingestStatus = (jobId: string) =>
-  request<{ status: string; chunks?: number; entities?: number; detail?: string }>(
-    `/ingest/${jobId}`,
-  );
+/** What `/ingest/{id}` and its event stream report about one job. */
+export interface IngestJob {
+  job_id?: string;
+  status: string;
+  chunks?: number;
+  entities?: number;
+  detail?: string;
+}
+
+export const ingestStatus = (jobId: string) => request<IngestJob>(`/ingest/${jobId}`);
 
 export const listFiles = (shelfId?: string | null) =>
   request<FileList>(
@@ -362,13 +348,10 @@ export const listFiles = (shelfId?: string | null) =>
 export const deleteFile = (fileId: string) =>
   request<{ chunks_removed: number }>(`/ingest/files/${fileId}`, { method: "DELETE" });
 
-// -- pipeline inspector -------------------------------------------------------
+// -- streams ------------------------------------------------------------------
 //
-// The one place SSE is still right. The chat path abandoned it because a
-// streamed *answer* cannot be pulled back once the output guard rules on it
-// (see the header of this file); here only the *steps* stream, and the answer
-// arrives in a single event the server does not send until the guard has run.
-// So the diagram lights up live and the guarantee is unchanged.
+// Three server-sent event streams share one reader: the live answer, the
+// inspector's traced run, and an ingest's progress.
 
 /** One block of the pipeline, as the registry declares it. */
 export interface PipelineNode {
@@ -443,6 +426,52 @@ function parseEvent(raw: string): { event: string; data: string } {
   return { event, data: dataLines.join("\n") };
 }
 
+/** Read an SSE response frame by frame.
+ *
+ *  The server ends lines with CRLF (sse-starlette's default), so frames are
+ *  split only after normalising line endings — splitting raw text on "\n\n"
+ *  never matches "\r\n\r\n", and every frame would wait for the stream to
+ *  close. A trailing "\r" is held back: its "\n" may be in the next chunk. */
+async function readEvents(
+  res: Response,
+  onEvent: (event: string, data: string) => void,
+): Promise<void> {
+  // An error response is JSON, not a stream: run it through the same handling
+  // every other call uses so a 429 still carries its quota detail.
+  if (!res.ok) await jsonOrThrow(res);
+  if (!res.body) throw new Error("No response stream");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let held = "";
+
+  const flush = (final: boolean) => {
+    let text = held + buffer;
+    held = "";
+    if (!final && text.endsWith("\r")) {
+      held = "\r";
+      text = text.slice(0, -1);
+    }
+    const frames = text.replace(/\r\n|\r/g, "\n").split("\n\n");
+    buffer = final ? "" : (frames.pop() ?? "");
+    for (const raw of frames) {
+      if (!raw.trim()) continue;
+      const { event, data } = parseEvent(raw);
+      onEvent(event, data);
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    flush(false);
+  }
+  buffer += decoder.decode();
+  flush(true);
+}
+
 export interface TraceHandlers {
   onStep: (step: TraceStep) => void;
   onAnswer: (answer: TraceAnswer) => void;
@@ -462,29 +491,122 @@ export async function traceQuery(
     body: JSON.stringify(body),
     signal,
   });
-  // An error response is JSON, not a stream: run it through the same handling
-  // every other call uses so a 429 still carries its quota detail.
-  if (!res.ok) await jsonOrThrow(res);
-  if (!res.body) throw new Error("No response stream");
+  await readEvents(res, (event, data) => {
+    if (event === "step") handlers.onStep(JSON.parse(data) as TraceStep);
+    else if (event === "answer") handlers.onAnswer(JSON.parse(data) as TraceAnswer);
+    else if (event === "error") throw new Error(data);
+  });
+}
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
+// -- the live answer ------------------------------------------------------------
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+/** What a run settled on. Always wins over whatever was streamed. */
+export interface LiveFinal {
+  answer: string;
+  sources: Source[];
+  safety: SafetyInfo | null;
+  /** ok | flagged | refused | off_topic | blocked | redacted */
+  outcome: string;
+  /** The run in the pipeline inspector, when tracing is on. */
+  trace_id: string | null;
+}
 
-    const frames = buffer.split("\n\n");
-    buffer = frames.pop() ?? "";
-    for (const raw of frames) {
-      const { event, data } = parseEvent(raw);
-      if (event === "step") handlers.onStep(JSON.parse(data) as TraceStep);
-      else if (event === "answer") handlers.onAnswer(JSON.parse(data) as TraceAnswer);
-      else if (event === "error") throw new Error(data);
+export interface LiveHandlers {
+  onStep?: (step: TraceStep) => void;
+  onTool?: (name: string) => void;
+  /** A new draft starts; drop the text shown so far. `kind` is "answer" or
+   *  "revision" (the review loop rewriting a draft it rejected). */
+  onDraft?: (kind: string) => void;
+  onToken?: (text: string) => void;
+  /** The whole current draft, when masking had to rewrite text already sent. */
+  onReplace?: (text: string) => void;
+  onFinal: (final: LiveFinal) => void;
+}
+
+/** Ask a question and stream the run. Resolves when the stream ends; rejects
+ *  on an `error` event or a non-2xx response (a 429 carries its limit). */
+export async function askLive(
+  body: {
+    question: string;
+    preset: string;
+    thread_id: string;
+    model?: string;
+    shelf_id?: string | null;
+  },
+  handlers: LiveHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API}/query`, {
+    method: "POST",
+    credentials: "include",
+    headers: headers({ "Content-Type": "application/json", Accept: "text/event-stream" }),
+    body: JSON.stringify({
+      question: body.question,
+      preset: body.preset,
+      thread_id: body.thread_id,
+      stream: true,
+      ...(body.model ? { model: body.model } : {}),
+      // Only read for the first turn of a new conversation — after that the
+      // thread's own shelf wins, so a stale picker can't redirect a question.
+      ...(body.shelf_id ? { shelf_id: body.shelf_id } : {}),
+    }),
+    signal,
+  });
+  let failure: string | null = null;
+  await readEvents(res, (event, data) => {
+    switch (event) {
+      case "step":
+        handlers.onStep?.(JSON.parse(data) as TraceStep);
+        break;
+      case "tool":
+        handlers.onTool?.(data);
+        break;
+      case "draft":
+        handlers.onDraft?.((JSON.parse(data) as { kind: string }).kind);
+        break;
+      case "token":
+        handlers.onToken?.(data);
+        break;
+      case "replace":
+        handlers.onReplace?.(data);
+        break;
+      case "final":
+        handlers.onFinal(JSON.parse(data) as LiveFinal);
+        break;
+      case "error":
+        failure = data || "The answer failed.";
+        break;
     }
-  }
+  });
+  if (failure) throw new Error(failure);
+}
+
+// -- an ingest, as it happens ---------------------------------------------------
+
+export interface IngestHandlers {
+  onStatus: (job: IngestJob) => void;
+  onStep?: (step: TraceStep) => void;
+}
+
+/** Follow one ingest until it settles. Resolves on `done`. */
+export async function followIngest(
+  jobId: string,
+  handlers: IngestHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API}/ingest/${encodeURIComponent(jobId)}/events`, {
+    credentials: "include",
+    headers: headers({ Accept: "text/event-stream" }),
+    signal,
+  });
+  await readEvents(res, (event, data) => {
+    if (event === "status") {
+      const job = JSON.parse(data) as IngestJob | null;
+      if (job) handlers.onStatus(job);
+    } else if (event === "step") {
+      handlers.onStep?.(JSON.parse(data) as TraceStep);
+    }
+  });
 }
 
 export const trace = {

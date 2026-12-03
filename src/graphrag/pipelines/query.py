@@ -4,8 +4,6 @@ user so threads never bleed across accounts."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
 from graphrag.agent import AgentSession
 from graphrag.container import Container
 from graphrag.core.types import QueryResult, RetrievedChunk
@@ -85,34 +83,6 @@ class QueryService:
                 question, style, thread_id, user_id, model,
                 meter=meter or TokenMeter(), shelf=shelf, preset=preset,
             ).arun()
-
-    async def stream(
-        self,
-        question: str,
-        style: str | None = None,
-        thread_id: str = "default",
-        user_id: str | None = None,
-        model=None,
-        meter=None,
-        shelf: str | None = None,
-        preset: str | None = None,
-    ) -> AsyncIterator[tuple[str, str, list[RetrievedChunk], list[str]]]:
-        """Yield (kind, data, sources, source_labels) — kind is "token" or "tool".
-
-        A generator cannot return totals, so the caller supplies the `meter` and
-        reads it once the stream is exhausted.
-
-        The labels ride along for the same reason they do on `QueryResult`:
-        without them, an answer grounded in the knowledge graph reads as citing
-        a source that was never retrieved.
-        """
-        with query_trace("agent_query", user_id=user_id):
-            session = self._session(
-                question, style, thread_id, user_id, model, meter,
-                shelf=shelf, preset=preset,
-            )
-            async for kind, data in session.astream_events():
-                yield kind, data, session.sources, sorted(session.source_labels)
 
     @property
     def review_enabled(self) -> bool:

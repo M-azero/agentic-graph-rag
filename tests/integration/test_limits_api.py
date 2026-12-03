@@ -58,17 +58,6 @@ class StubQueryService:
         self.calls.append(question)
         return QueryResult(answer=f"answer to: {question}", sources=[], tool_calls=[])
 
-    async def stream(
-        self, question, style=None, thread_id="default", user_id=None, model=None,
-        **_kwargs,
-    ):
-        self.calls.append(question)
-        for token in ("answer ", "to ", question):
-            # Four elements: (kind, data, sources, source_labels). The labels
-            # carry graph-derived provenance, which citation checking needs to
-            # tell a graph-backed citation from an invented one.
-            yield "token", token, [], []
-
 
 @pytest_asyncio.fixture
 async def client(db, email_sender):

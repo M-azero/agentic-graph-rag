@@ -18,30 +18,42 @@ function resolve(theme: Theme): "light" | "dark" {
   return theme === "system" ? (prefersDark() ? "dark" : "light") : theme;
 }
 
+/** Applied synchronously, before React re-renders: children's effects run
+ *  before this provider's, and the nebula reads the theme's colours from CSS
+ *  variables in its own effect — so the class must already be on <html>. */
+function apply(resolved: "light" | "dark") {
+  document.documentElement.classList.toggle("dark", resolved === "dark");
+}
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(
     () => (localStorage.getItem(KEY) as Theme) || "system",
   );
-  const [resolved, setResolved] = useState<"light" | "dark">(() => resolve(theme));
+  const [resolved, setResolved] = useState<"light" | "dark">(() => {
+    const r = resolve(theme);
+    apply(r);
+    return r;
+  });
 
   useEffect(() => {
-    const apply = () => {
-      const next = resolve(theme);
-      setResolved(next);
-      document.documentElement.classList.toggle("dark", next === "dark");
-    };
-    apply();
-
     // Only follow the OS while the user hasn't chosen for themselves.
     if (theme !== "system") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
+    const follow = () => {
+      const next = resolve("system");
+      apply(next);
+      setResolved(next);
+    };
+    media.addEventListener("change", follow);
+    return () => media.removeEventListener("change", follow);
   }, [theme]);
 
   const setTheme = (next: Theme) => {
     localStorage.setItem(KEY, next);
+    const r = resolve(next);
+    apply(r);
     setThemeState(next);
+    setResolved(r);
   };
 
   return (

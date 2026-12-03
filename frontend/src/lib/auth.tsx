@@ -71,7 +71,7 @@ export function useAuth(): AuthValue {
 function Loading() {
   return (
     <div className="flex h-full items-center justify-center">
-      <div className="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-accent" />
+      <div className="h-5 w-5 animate-spin rounded-full border-[1.5px] border-line/20 border-t-strong" />
     </div>
   );
 }

@@ -191,3 +191,22 @@ export function formatMs(ms: number | null): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;
   return `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`;
 }
+
+/** The emission line a block shines in: the vector half of the work in OIII,
+ *  the graph half in H-alpha, exact-term search in SII, everything that joins
+ *  or judges them in starlight. */
+export function nodeChannel(name: string): "oiii" | "halpha" | "sii" | "star" {
+  if (name === "retrieval.vector" || name === "ingest.embed" || name === "ingest.vector_upsert") return "oiii";
+  if (
+    name === "retrieval.graph" ||
+    name === "ingest.extract" ||
+    name === "ingest.graph_write" ||
+    name === "ingest.resolve_entities" ||
+    name === "ingest.communities" ||
+    name === "ingest.graph_chunks" ||
+    name === "ingest.link_sequence"
+  )
+    return "halpha";
+  if (name === "retrieval.keyword") return "sii";
+  return "star";
+}

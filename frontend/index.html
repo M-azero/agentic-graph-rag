@@ -4,6 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>%APP_NAME%</title>
+    <meta name="description" content="A document assistant that shows its work: three searches on every question, and every answer cited to the passage it came from." />
+    <meta name="theme-color" content="#050a0f" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- The theme is decided before the first paint, so a dark-theme visitor
+         never sees a light flash, and the nebula reads the right colours. -->
+    <script>
+      try {
+        var t = localStorage.getItem("graphrag_theme") || "system";
+        var dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.toggle("dark", dark);
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

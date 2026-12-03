@@ -9,6 +9,7 @@ and anything still wrong afterwards is repaired deterministically and flagged.
 
 from __future__ import annotations
 
+from graphrag.agent.live import REVISION, active_channel
 from graphrag.agent.review.citations import (
     CitationReport,
     strip_fabricated,
@@ -42,6 +43,31 @@ def _problems(report: CitationReport, verdict: ReviewVerdict | None) -> str:
     return "\n".join(lines) or "- None recorded."
 
 
+async def _write(llm, prompt: str, config: dict) -> str:
+    """The reviser's reply, streamed to a live reader when one is watching.
+
+    A revision replaces the draft the reader has been looking at, so the channel
+    opens a fresh draft first: the screen shows the rewrite being written rather
+    than a finished paragraph swapping in after a silent pause.
+    """
+    channel = active_channel()
+    if channel is None:
+        reply = await llm.ainvoke(prompt, config=config)
+        return content_to_text(reply.content)
+
+    channel.draft(REVISION)
+    parts: list[str] = []
+    try:
+        async for chunk in llm.astream(prompt, config=config):
+            text = content_to_text(chunk.content)
+            if text:
+                parts.append(text)
+                channel.token(text)
+    finally:
+        channel.end()
+    return "".join(parts)
+
+
 async def revise(
     llm, draft: str, available: set[str], report: CitationReport,
     verdict: ReviewVerdict | None = None, *, config: dict | None = None,
@@ -59,8 +85,7 @@ async def revise(
         draft=(draft or "")[:_MAX_DRAFT_CHARS],
     )
     try:
-        reply = await llm.ainvoke(prompt, config=config or {})
-        revised = content_to_text(reply.content).strip()
+        revised = (await _write(llm, prompt, config or {})).strip()
     except Exception as exc:
         log.warning("revise_failed", error=str(exc))
         return draft, OK

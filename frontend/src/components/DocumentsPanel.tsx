@@ -1,23 +1,41 @@
+// The shelf's documents, and every upload into it as it happens.
+//
+// An upload is told in two parts, both live: the bytes going up (a bar, from
+// the browser's own upload progress), then the ingest itself — read, chunk,
+// embed, store, extract, connect — lit stage by stage from the server's event
+// stream, in the same stars and emission colours as a chat answer's run.
+
 import clsx from "clsx";
 import { Activity, FileText, Trash2, TriangleAlert, Upload as UploadIcon, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, deleteFile, ingestStatus, listFiles, uploadFile, type StoredFile } from "../api";
-import { Alert, Badge, Button, EmptyState, Spinner } from "./ui";
+import {
+  ApiError,
+  deleteFile,
+  followIngest,
+  ingestStatus,
+  listFiles,
+  uploadFile,
+  type IngestJob,
+  type LimitDetail,
+  type StoredFile,
+  type TraceStep,
+} from "../api";
+import { pulse } from "../lib/nebula";
+import { ingestStations } from "../lib/run";
 import { QuotaBanner } from "./chat/QuotaBanner";
-import type { LimitDetail } from "../api";
+import { Star } from "./chat/RunStrip";
+import { Alert, Skeleton, Spinner } from "./ui";
 
 const POLL_MS = 1500;
-// ~3 minutes. Past that a document still reading "uploaded" is not slow,
-// it is a job that died with the process that owned it — and polling for it
-// forever is the needless-request problem, not a fix for it.
+// ~3 minutes. Past that a document still reading "uploaded" is not slow, it is
+// a job that died with the process that owned it — and polling for it forever
+// is the needless-request problem, not a fix for it.
 const MAX_STALE_POLLS = 120;
 // Mirrors the loader registry in `graphrag/ingestion/loaders/__init__.py`.
 // This list only filters the file picker — the server decides for real, and
-// returns 415 for anything no loader claims. Keep them in step: a picker that
-// is narrower than the backend hides working formats, and one that is wider
-// invites a rejected upload.
+// returns 415 for anything no loader claims. Keep them in step.
 const ACCEPT = [
   ".pdf",
   ".docx", ".pptx",
@@ -28,22 +46,31 @@ const ACCEPT = [
   ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff",
 ].join(",");
 
+type Phase = "uploading" | "queued" | "running" | "done" | "partial" | "error";
+
 interface Job {
-  id: string;
+  key: string;
+  jobId?: string;
   name: string;
   // "partial": stored and searchable, but entity extraction failed for some
-  // chunks so the knowledge graph is incomplete. A degraded success — the
-  // document works, it just answers less well from the graph.
-  status: "uploading" | "queued" | "running" | "done" | "partial" | "error";
+  // chunks so the knowledge graph is incomplete. A degraded success.
+  phase: Phase;
+  /** Upload progress, 0–1, while the bytes are going up. */
+  sent: number;
+  steps: TraceStep[];
   detail?: string;
   chunks?: number;
+  entities?: number;
 }
+
+const SETTLED: Phase[] = ["done", "partial", "error"];
 
 export function DocumentsPanel({
   onClose,
   shelfId,
   shelfName,
   onChanged,
+  className,
 }: {
   onClose: () => void;
   /** Which shelf's documents to show and upload into. Null is the default shelf. */
@@ -52,6 +79,7 @@ export function DocumentsPanel({
   /** Fires after an upload finishes or a document is deleted, so the shelf
    *  picker's per-shelf counts stay honest. */
   onChanged?: () => void;
+  className?: string;
 }) {
   const [files, setFiles] = useState<StoredFile[]>([]);
   const [used, setUsed] = useState(0);
@@ -61,14 +89,17 @@ export function DocumentsPanel({
   const [error, setError] = useState("");
   const [quota, setQuota] = useState<LimitDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [leaving, setLeaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Live streams per job, so closing the panel or switching shelf stops them.
+  const streams = useRef(new Map<string, AbortController>());
 
   const refresh = useCallback(async () => {
     try {
       const data = await listFiles(shelfId);
       setFiles(data.files);
       // Account-wide, not per shelf — the file quota is held once across all of
-      // them, so "3/10" has to mean the same thing on every shelf.
+      // them, so "3 of 10" has to mean the same thing on every shelf.
       setUsed(data.used);
       setLimit(data.limit);
     } catch (err) {
@@ -78,23 +109,23 @@ export function DocumentsPanel({
     }
   }, [shelfId]);
 
-  // Re-reads when the shelf changes, and clears the previous shelf's in-flight
-  // job list — those jobs belong to documents this panel no longer shows.
+  // Re-reads when the shelf changes, and drops the previous shelf's in-flight
+  // jobs — those belong to documents this panel no longer shows.
   useEffect(() => {
     setLoading(true);
     setJobs([]);
     setError("");
     void refresh();
+    const live = streams.current;
+    return () => {
+      live.forEach((c) => c.abort());
+      live.clear();
+    };
   }, [refresh]);
 
-  // A document the server is still ingesting, where this browser holds no job
-  // entry for it — reopened panel, reloaded page, second tab, another device.
-  // Without this the row sits on "processing…" until something else happens to
-  // refresh the list, which is the same dead end as showing nothing at all.
-  //
-  // Bounded, because "uploaded" is not always transient: an ingest killed by a
-  // restart leaves the row that way permanently, and an unbounded timer would
-  // then poll this endpoint every 1.5s for as long as the panel stays open.
+  // A document the server is still ingesting that this browser holds no job
+  // for — reopened panel, reloaded page, another device. Bounded, because an
+  // ingest killed by a restart leaves the row "uploaded" permanently.
   const stalePolls = useRef(0);
   useEffect(() => {
     if (!files.some((f) => f.status === "uploaded")) {
@@ -109,68 +140,91 @@ export function DocumentsPanel({
     return () => clearInterval(timer);
   }, [files, refresh]);
 
-  // Poll only while something is actually in flight, and stop as soon as
-  // nothing is — a permanent timer is a needless request every 1.5s forever.
-  useEffect(() => {
-    const pending = jobs.filter((j) => j.status === "queued" || j.status === "running");
-    if (!pending.length) return;
+  const patch = (key: string, change: Partial<Job> | ((j: Job) => Partial<Job>)) =>
+    setJobs((prev) =>
+      prev.map((j) => (j.key === key ? { ...j, ...(typeof change === "function" ? change(j) : change) } : j)),
+    );
 
-    const timer = setInterval(async () => {
-      for (const job of pending) {
-        try {
-          const status = await ingestStatus(job.id);
-          setJobs((prev) =>
-            prev.map((j) =>
-              j.id === job.id
-                ? {
-                    ...j,
-                    status: status.status as Job["status"],
-                    detail: status.detail,
-                    chunks: status.chunks,
-                  }
-                : j,
-            ),
-          );
-          // A partial ingest still stored its chunks, so the file list needs
-          // refreshing exactly as it does for a clean one.
-          if (status.status === "done" || status.status === "partial") {
-            void refresh();
-            onChanged?.();
-          }
-        } catch {
-          /* a transient poll failure resolves on the next tick */
-        }
+  function settle(key: string, job: IngestJob) {
+    const phase = (job.status as Phase) ?? "running";
+    patch(key, { phase, detail: job.detail, chunks: job.chunks, entities: job.entities });
+    if (phase === "done" || phase === "partial") {
+      pulse("star", 0.8);
+      void refresh();
+      onChanged?.();
+    }
+  }
+
+  /** Follow one ingest live; fall back to polling if the stream is refused
+   *  (an older server, or a proxy that buffers event streams). */
+  async function follow(key: string, jobId: string) {
+    const controller = new AbortController();
+    streams.current.set(key, controller);
+    let last: IngestJob | null = null;
+    try {
+      await followIngest(
+        jobId,
+        {
+          onStatus: (job) => {
+            last = job;
+            settle(key, job);
+          },
+          onStep: (step) => {
+            if (step.status === "running") {
+              pulse(step.name.includes("embed") ? "oiii" : step.name.includes("extract") || step.name.includes("graph_write") ? "halpha" : "star", 0.5);
+            }
+            patch(key, (j) => {
+              const i = j.steps.findIndex((s) => s.id === step.id);
+              const steps = i < 0 ? [...j.steps, step] : j.steps.map((s, k) => (k === i ? step : s));
+              return { steps, phase: j.phase === "queued" ? "running" : j.phase };
+            });
+          },
+        },
+        controller.signal,
+      );
+    } catch {
+      if (controller.signal.aborted) return;
+    } finally {
+      streams.current.delete(key);
+    }
+    const finalStatus = (last as IngestJob | null)?.status as Phase | undefined;
+    if (finalStatus && SETTLED.includes(finalStatus)) return;
+    // The stream ended without a settled status: poll until it settles.
+    for (let i = 0; i < MAX_STALE_POLLS; i++) {
+      await new Promise((r) => setTimeout(r, POLL_MS));
+      try {
+        const job = await ingestStatus(jobId);
+        settle(key, job);
+        if (SETTLED.includes(job.status as Phase)) return;
+      } catch {
+        /* a transient failure resolves on the next tick */
       }
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [jobs, refresh, onChanged]);
+    }
+  }
 
-  async function upload(fileList: FileList | null) {
+  async function upload(fileList: globalThis.FileList | null) {
     if (!fileList?.length) return;
     setError("");
     setQuota(null);
 
     for (const file of Array.from(fileList)) {
-      const placeholder: Job = { id: `pending-${file.name}`, name: file.name, status: "uploading" };
-      setJobs((prev) => [...prev, placeholder]);
+      const key = `${Date.now()}-${file.name}`;
+      setJobs((prev) => [{ key, name: file.name, phase: "uploading", sent: 0, steps: [] }, ...prev]);
       try {
-        const { job_id } = await uploadFile(file, shelfId);
-        setJobs((prev) =>
-          prev.map((j) =>
-            j.id === placeholder.id ? { ...j, id: job_id, status: "queued" } : j,
-          ),
-        );
+        const { job_id } = await uploadFile(file, shelfId, (sent) => patch(key, { sent }));
+        patch(key, { jobId: job_id, phase: "queued", sent: 1 });
+        void follow(key, job_id);
       } catch (err) {
-        setJobs((prev) => prev.filter((j) => j.id !== placeholder.id));
+        setJobs((prev) => prev.filter((j) => j.key !== key));
         if (err instanceof ApiError && err.limit) setQuota(err.limit);
         else setError(err instanceof Error ? err.message : `Could not upload ${file.name}.`);
       }
     }
   }
 
-  async function remove(fileId: string) {
+  async function remove(file: StoredFile) {
     try {
-      await deleteFile(fileId);
+      await deleteFile(file.file_id);
       await refresh();
       onChanged?.();
     } catch (err) {
@@ -179,36 +233,49 @@ export function DocumentsPanel({
   }
 
   const atLimit = limit > 0 && used >= limit;
+  // A file the live list already shows does not need a second row below.
+  const followed = new Set(jobs.filter((j) => !SETTLED.includes(j.phase)).map((j) => j.jobId));
 
   return (
-    <aside className="glass flex w-80 shrink-0 flex-col overflow-hidden rounded-xl">
-      <header className="flex h-12 items-center justify-between border-b border-border px-4">
-        {/* Named, because an upload here lands on this shelf and nowhere else —
-            the header is what makes that visible before the file is dropped. */}
-        <h2 className="min-w-0 truncate text-sm font-semibold text-strong" title={shelfName}>
-          {shelfName}
-        </h2>
-        <div className="flex shrink-0 items-center gap-2">
+    <aside
+      aria-label={`Documents on ${shelfName}`}
+      className={clsx(
+        "plate flex w-[22rem] shrink-0 flex-col overflow-hidden",
+        leaving ? "animate-slide-out-right" : "animate-slide-in-right",
+        className,
+      )}
+      onAnimationEnd={(e) => {
+        if (leaving && e.target === e.currentTarget) onClose();
+      }}
+    >
+      <header className="flex items-start justify-between gap-3 border-b border-line/10 px-4 py-3">
+        {/* Named, because an upload here lands on this shelf and nowhere else. */}
+        <div className="min-w-0">
+          <h2 className="truncate text-base font-semibold text-strong [font-stretch:110%]" title={shelfName}>
+            {shelfName}
+          </h2>
           {limit > 0 && (
-            <span className="font-mono text-2xs text-muted" title="Documents used across all shelves">
-              {used}/{limit}
-            </span>
+            <p className="tabular text-xs text-muted" title="Counted across all your shelves">
+              {used} of {limit} documents used
+            </p>
           )}
-          <button
-            onClick={onClose}
-            aria-label="Close documents"
-            className="rounded p-1 text-muted hover:bg-raised hover:text-body"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
         </div>
+        <button
+          type="button"
+          onClick={() => setLeaving(true)}
+          aria-label="Close documents"
+          className="-mr-1 rounded-md p-1.5 text-muted transition-colors hover:bg-line/[0.07] hover:text-strong"
+        >
+          <X className="h-4 w-4" />
+        </button>
       </header>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
         {quota && <QuotaBanner detail={quota} />}
         {error && <Alert>{error}</Alert>}
 
-        <div
+        <button
+          type="button"
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -220,150 +287,208 @@ export function DocumentsPanel({
             void upload(e.dataTransfer.files);
           }}
           onClick={() => inputRef.current?.click()}
+          disabled={atLimit}
           className={clsx(
-            "cursor-pointer rounded-lg border border-dashed px-3 py-6 text-center transition-colors",
-            atLimit && "pointer-events-none opacity-50",
+            "flex w-full flex-col items-center rounded-lg border border-dashed px-4 py-6 text-center transition-[border-color,background-color] duration-200",
+            "disabled:pointer-events-none disabled:opacity-50",
             dragging
-              ? "border-accent bg-accent/5"
-              : "border-border hover:border-accent/50 hover:bg-raised/50",
+              ? "border-star/70 bg-star/[0.06]"
+              : "border-line/25 hover:border-line/45 hover:bg-line/[0.03]",
           )}
         >
-          <UploadIcon className="mx-auto mb-2 h-4 w-4 text-muted" />
-          <p className="text-sm font-medium text-body">
-            {atLimit ? "Document limit reached" : "Drop files or click to upload"}
-          </p>
-          <p className="mt-0.5 text-2xs text-muted">
-            {atLimit ? "PDF, Word, text, CSV, images" : `Adds to “${shelfName}”`}
-          </p>
-          <input
-            ref={inputRef}
-            type="file"
-            multiple
-            accept={ACCEPT}
-            className="hidden"
-            onChange={(e) => {
-              void upload(e.target.files);
-              e.target.value = "";
-            }}
-          />
-        </div>
+          <UploadIcon className="mb-2 h-4 w-4 text-muted" />
+          <span className="text-sm font-medium text-strong">
+            {atLimit ? "Document limit reached" : dragging ? "Drop to add" : "Drop files or choose them"}
+          </span>
+          <span className="mt-0.5 text-xs text-muted">PDF, Word, slides, text, spreadsheets, images</span>
+        </button>
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          accept={ACCEPT}
+          className="hidden"
+          onChange={(e) => {
+            void upload(e.target.files);
+            e.target.value = "";
+          }}
+        />
 
         {jobs.length > 0 && (
-          <ul className="space-y-1.5">
+          <ul className="space-y-2" aria-label="Uploads" aria-live="polite">
             {jobs.map((job) => (
-              <li
-                key={job.id}
-                className="flex items-center gap-2 rounded-md bg-raised/60 px-2.5 py-2"
-              >
-                {job.status === "done" ? (
-                  <Badge tone="positive">done</Badge>
-                ) : job.status === "partial" ? (
-                  <Badge tone="caution">partial</Badge>
-                ) : job.status === "error" ? (
-                  <Badge tone="danger">failed</Badge>
-                ) : (
-                  <Spinner className="h-3 w-3 text-muted" />
-                )}
-                <span className="min-w-0 flex-1 truncate text-xs text-body">
-                  {job.name}
-                </span>
-                {(job.status === "done" || job.status === "partial") && job.chunks ? (
-                  <span className="text-2xs text-muted">{job.chunks} chunks</span>
-                ) : null}
-                {(job.status === "error" || job.status === "partial") && (
-                  <button
-                    onClick={() => setJobs((prev) => prev.filter((j) => j.id !== job.id))}
-                    className="text-muted hover:text-body"
-                    aria-label="Dismiss"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </li>
+              <JobRow
+                key={job.key}
+                job={job}
+                onDismiss={() => setJobs((prev) => prev.filter((j) => j.key !== job.key))}
+              />
             ))}
           </ul>
         )}
 
-        {jobs.some((j) => j.status === "error") && (
-          <Alert>
-            {jobs.find((j) => j.status === "error")?.detail ?? "Ingestion failed."}
-          </Alert>
-        )}
-
-        {/* Separate from the error alert: the document did import and is
-            searchable, so this explains a degraded result rather than a
-            failure the user has to act on. */}
-        {jobs.some((j) => j.status === "partial") && (
-          <Alert tone="caution">
-            {jobs.find((j) => j.status === "partial")?.detail ??
-              "Imported, but the knowledge graph is incomplete."}
-          </Alert>
-        )}
-
-        {loading ? null : files.length === 0 ? (
-          <EmptyState
-            icon={<FileText className="h-5 w-5" />}
-            title="No documents yet"
-            description="Upload something to give the assistant material to work from."
-          />
-        ) : (
-          <ul className="space-y-0.5">
-            {files.map((file) => (
-              <li key={file.file_id} className="group flex items-center gap-2 rounded-md px-1 py-1.5">
-                {/* The durable outcome, read from the row rather than the job
-                    list above — that list is component state and is gone as
-                    soon as this panel closes, so without this a document looks
-                    identical whether it ingested, failed, or is still running. */}
-                {file.status === "uploaded" ? (
-                  <Spinner className="h-3.5 w-3.5 shrink-0 text-muted" />
-                ) : file.status === "error" ? (
-                  <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" />
-                ) : (
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
-                )}
-                <span
-                  className={clsx(
-                    "min-w-0 flex-1 truncate text-xs",
-                    file.status === "error" ? "text-muted line-through" : "text-body",
-                  )}
-                  title={file.name}
-                >
-                  {file.name}
-                </span>
-                {file.status === "uploaded" ? (
-                  <span className="shrink-0 text-2xs text-muted">processing…</span>
-                ) : file.status === "error" ? (
-                  <span className="shrink-0 text-2xs text-danger">failed</span>
-                ) : file.chunks ? (
-                  <span className="shrink-0 text-2xs text-muted">{file.chunks} chunks</span>
-                ) : null}
-                {/* An ingest is traced under its job id, so this is the run —
-                    the only way to reach it after the upload's own job entry
-                    has gone. */}
-                {file.job_id && file.status !== "uploaded" && (
-                  <Link
-                    to={`/pipeline?run=${encodeURIComponent(file.job_id)}`}
-                    aria-label={`Inspect the ingest run for ${file.name}`}
-                    title="Inspect this run in the pipeline inspector"
-                    className="rounded p-1 text-muted opacity-0 transition-opacity hover:text-accent focus-visible:opacity-100 group-hover:opacity-100"
-                  >
-                    <Activity className="h-3 w-3" />
-                  </Link>
-                )}
-                <button
-                  onClick={() => remove(file.file_id)}
-                  aria-label={`Delete ${file.name}`}
-                  className="rounded p-1 text-muted opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+        <section aria-label="Documents">
+          {loading ? (
+            <div className="space-y-2">
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-7 w-full" />
+              ))}
+            </div>
+          ) : files.length === 0 ? (
+            <p className="px-1 py-2 text-sm text-muted">
+              Nothing on this shelf yet. Add a document and it can be asked about as soon
+              as it has been read.
+            </p>
+          ) : (
+            <ul className="-mx-1 space-y-px">
+              {files
+                .filter((f) => !followed.has(f.job_id ?? undefined))
+                .map((file) => (
+                  <FileRow key={file.file_id} file={file} onDelete={() => void remove(file)} />
+                ))}
+            </ul>
+          )}
+        </section>
       </div>
     </aside>
   );
 }
 
-export { Button };
+function JobRow({ job, onDismiss }: { job: Job; onDismiss: () => void }) {
+  const finished = SETTLED.includes(job.phase);
+  const stages = ingestStations(job.steps, finished);
+  const current = stages.find((s) => s.state === "running");
+
+  const status =
+    job.phase === "uploading"
+      ? `Uploading, ${Math.round(job.sent * 100)}%`
+      : job.phase === "queued"
+        ? "Waiting for a worker"
+        : job.phase === "running"
+          ? current
+            ? `${current.label}: ${current.about.replace(/\.$/, "")}`
+            : "Reading"
+          : job.phase === "done"
+            ? `Ready${job.chunks ? `, ${job.chunks} passages` : ""}${job.entities ? `, ${job.entities} entities` : ""}`
+            : job.phase === "partial"
+              ? "Searchable, but the graph is incomplete"
+              : "Could not be read";
+
+  return (
+    <li className="rounded-lg bg-plate-2 px-3 py-2.5 animate-slide-in-up">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-strong" title={job.name}>
+          {job.name}
+        </span>
+        {finished && job.jobId && (
+          <Link
+            to={`/pipeline?run=${encodeURIComponent(job.jobId)}`}
+            className="shrink-0 text-xs text-muted underline decoration-line/30 underline-offset-[3px] hover:text-strong"
+          >
+            Inspect
+          </Link>
+        )}
+        {finished && (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={`Dismiss ${job.name}`}
+            className="shrink-0 rounded p-0.5 text-muted hover:text-strong"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {job.phase === "uploading" ? (
+        <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-line/10">
+          <div
+            className="h-full origin-left rounded-full bg-star transition-transform duration-200 ease-out"
+            style={{ transform: `scaleX(${Math.max(0.02, job.sent)})` }}
+          />
+        </div>
+      ) : (
+        <ol className="mt-2.5 grid grid-cols-6 gap-1" aria-label="Ingest stages">
+          {stages.map((s) => (
+            <li key={s.id} className="flex flex-col items-center gap-1" title={s.about}>
+              <Star state={s.state} channel={s.channel} size="sm" />
+              <span
+                className={clsx(
+                  "text-2xs",
+                  s.state === "ok" || s.state === "running" ? "text-body" : s.state === "error" ? "text-danger" : "text-muted",
+                )}
+              >
+                {s.label}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      <p
+        className={clsx(
+          "mt-2 text-xs",
+          job.phase === "error" ? "text-danger" : job.phase === "partial" ? "text-caution" : "text-muted",
+        )}
+      >
+        {status}
+      </p>
+      {(job.phase === "error" || job.phase === "partial") && job.detail && (
+        <p className="mt-1 text-xs text-muted">{job.detail}</p>
+      )}
+    </li>
+  );
+}
+
+function FileRow({ file, onDelete }: { file: StoredFile; onDelete: () => void }) {
+  return (
+    <li className="group flex items-center gap-2.5 rounded-md px-1 py-1.5 hover:bg-line/[0.04]">
+      {/* The durable outcome, read from the row itself — the live list above
+          is component state and is gone as soon as this panel closes. */}
+      {file.status === "uploaded" ? (
+        <Spinner className="h-3.5 w-3.5 shrink-0 text-muted" />
+      ) : file.status === "error" ? (
+        <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" />
+      ) : (
+        <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
+      )}
+      <span
+        className={clsx(
+          "min-w-0 flex-1 truncate text-sm",
+          file.status === "error" ? "text-muted line-through" : "text-body",
+        )}
+        title={file.name}
+      >
+        {file.name}
+      </span>
+      <span className="tabular shrink-0 text-xs text-muted">
+        {file.status === "uploaded"
+          ? "reading"
+          : file.status === "error"
+            ? "failed"
+            : file.chunks
+              ? `${file.chunks} passages`
+              : ""}
+      </span>
+      {/* An ingest is traced under its job id, so this is the run — the only
+          way to reach it once the upload's own live row has gone. */}
+      {file.job_id && file.status !== "uploaded" && (
+        <Link
+          to={`/pipeline?run=${encodeURIComponent(file.job_id)}`}
+          aria-label={`Inspect how ${file.name} was read`}
+          title="Inspect how this document was read"
+          className="rounded p-1 text-muted opacity-0 transition-opacity hover:text-strong focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          <Activity className="h-3.5 w-3.5" />
+        </Link>
+      )}
+      <button
+        type="button"
+        onClick={onDelete}
+        aria-label={`Delete ${file.name}`}
+        className="rounded p-1 text-muted opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    </li>
+  );
+}

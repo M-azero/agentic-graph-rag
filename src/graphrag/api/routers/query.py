@@ -1,11 +1,14 @@
-"""Ask questions. `/query` runs the agent (streaming by default); `/compare`
-is a convenience that phrases a side-by-side comparison. Both are scoped to the
-current user and metered against their limits."""
+"""Ask questions. `/query` runs the agent, as one JSON response or as a live
+stream of steps and drafts (`api/streaming.py`); `/compare` is a convenience
+that phrases a side-by-side comparison. All are scoped to the current user and
+metered against their limits."""
 
 from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Awaitable
+from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from prometheus_client import Counter
@@ -29,7 +32,7 @@ from graphrag.api.schemas import (
     Source,
     ToolCall,
 )
-from graphrag.api.streaming import sse_answer, sse_message, sse_refusal
+from graphrag.api.streaming import LiveFinal, sse_live
 from graphrag.container import Container
 from graphrag.core.logging import get_logger
 from graphrag.db.engine import session_scope
@@ -39,7 +42,7 @@ from graphrag.llm.registry import resolve_model
 from graphrag.pipelines import QueryService
 from graphrag.retrieval.reranker import CALIBRATED
 from graphrag.shelves import shelf_by_id, shelf_for_request
-from graphrag.trace import step
+from graphrag.trace import Tracer, step
 from graphrag.trace import steps as trace_steps
 from graphrag.usage import TokenMeter, estimate_tokens, record_answer_tokens
 
@@ -386,6 +389,138 @@ def _bill_step(meter, **meta) -> None:
         )
 
 
+@dataclass
+class Answered:
+    """What one question settled on, after every check has had its say."""
+
+    answer: str
+    sources: list
+    tool_calls: list
+    safety: SafetyInfo | None = None
+    cited: frozenset[str] = frozenset()
+    # ok | flagged | refused | off_topic | blocked | redacted
+    outcome: str = "ok"
+
+    def source_payload(self) -> list[dict]:
+        return [
+            Source.from_chunk(c, cited=source_key(c.source) in self.cited).model_dump()
+            for c in self.sources
+        ]
+
+
+async def run_question(
+    *,
+    request: Request,
+    container: Container,
+    service: QueryService,
+    user: AuthUser,
+    question: str,
+    style: str,
+    preset: str,
+    shelf: str,
+    thread_id: str,
+    model=None,
+    model_name: str = "",
+    meta: dict | None = None,
+) -> Answered:
+    """One question through the whole pipeline: input guard, relevance gate,
+    the agent (or the review loop), citation review, output guard, billing.
+
+    The single definition every entry point uses — `/query` in both its forms
+    and the pipeline inspector. A streamed answer and an unstreamed one make the
+    same decisions because they run the same code; only what a reader sees
+    *while* it runs differs (see `api/streaming.py`).
+    """
+    meta = {"style": style, "preset": preset, **(meta or {})}
+    # One meter for the whole request. The probe below reranks before the agent
+    # runs, and under a generative reranker that is real spend — a meter created
+    # later inside `aanswer` would never see it.
+    meter = TokenMeter()
+    guard = container.guardrails
+
+    # Guardrails input check — before the model runs. A block short-circuits the
+    # whole request: no agent, no retrieval, no tokens spent. No-op when
+    # safety.enabled is false (guard.check_input returns an `allow`).
+    v_in = await _guard_input(guard, question)
+    if v_in is not None and v_in.blocked:
+        return Answered(
+            v_in.refusal_message or _REFUSAL, [], [],
+            safety=_safety_info(v_in, "input"), outcome="blocked",
+        )
+
+    # Closed-domain gate: only answer when the knowledge base actually covers the
+    # question. One probe retrieval; if nothing clears retrieval.min_relevance, we
+    # refuse here — an off-topic question gets an honest "not in the KB" instead of
+    # a general-knowledge answer. min_relevance = 0 disables the gate.
+    if not await _gate(service, question, container, user.tenant_id, meter, shelf):
+        # The probe still cost tokens under a generative reranker, and a refused
+        # question is exactly when a caller would otherwise retry for free.
+        _bill_step(meter, refused="off_topic")
+        await _book(request, container, user, meter, {**meta, "refused": "off_topic"})
+        return Answered(CLOSED_DOMAIN_REFUSAL, [], [], outcome="off_topic")
+
+    # Async, not sync-in-threadpool: the API's checkpointer is the async saver,
+    # which refuses sync `.invoke()`. Reviewed on every path now — a streamed
+    # draft that the review loop repairs is simply superseded on screen.
+    answer_for = service.areview if service.review_enabled else service.aanswer
+    result = await answer_for(
+        question, style=style, thread_id=thread_id,
+        user_id=user.tenant_id, model=model, meter=meter,
+        shelf=shelf, preset=preset,
+    )
+    answer, sources, tool_calls = result.answer, result.sources, result.tool_calls
+    # Read off the run, not the final text: the agent's tool loop resends the
+    # whole prompt every turn, so the visible answer is a small fraction of what
+    # the question actually cost. Captured before the guard can swap the text —
+    # the model has already run, and billing the refusal that replaces a blocked
+    # answer would make the most expensive requests the cheapest ones.
+    billable_in = result.input_tokens
+    billable = result.output_tokens or estimate_tokens(answer)
+
+    # Citation review (deterministic, no tokens): drops the sources behind a
+    # refusal and sorts the ones the answer cited to the front.
+    sources, citations = _review_citations(answer, result)
+    outcome = "refused" if citations.refusal else "ok"
+
+    # Guardrails output check, enforced: block (withhold the answer) or redact
+    # (swap in the sanitized, PII-clean text). The verdict rides back so the UI
+    # can show why.
+    safety = None
+    v_out = await _guard_output(guard, question, answer, sources)
+    if v_out is not None:
+        if v_out.blocked:
+            answer, sources, tool_calls = (v_out.refusal_message or _REFUSAL), [], []
+            citations, outcome = None, "blocked"
+        elif v_out.modified and v_out.sanitized_output is not None:
+            answer, outcome = v_out.sanitized_output, "redacted"
+        elif v_out.flagged:
+            outcome = "flagged"
+        safety = _safety_info(v_out, "output")
+
+    _bill_step(meter, style=style, preset=preset, model=model_name)
+    await record_answer_tokens(
+        getattr(request.app.state, "usage", None), container.redis,
+        tenant_id=user.tenant_id, account_id=user.user_id,
+        tokens=billable, input_tokens=billable_in, meta=meta,
+    )
+    return Answered(
+        answer, sources, tool_calls, safety,
+        cited=citations.cited if citations else frozenset(), outcome=outcome,
+    )
+
+
+def live_tracer(container: Container, pipeline: str, owner: str) -> Tracer:
+    cfg = container.settings.trace
+    return Tracer(
+        uuid.uuid4().hex[:12],
+        pipeline,
+        owner=owner,
+        include_text=cfg.include_text,
+        max_steps=cfg.max_steps,
+        max_preview_chars=cfg.max_preview_chars,
+    )
+
+
 @router.post("/query", response_model=QueryResponse | None)
 async def query(
     req: QueryRequest,
@@ -406,113 +541,53 @@ async def query(
     model = container.chat_model(chosen.provider, chosen.model) if chosen else None
     model_name = chosen.model if chosen else container.settings.llm.model
 
-    # One meter for the whole request. The probe below reranks before the agent
-    # runs, and under a generative reranker that is real spend — a meter created
-    # later inside `aanswer` would never see it.
-    meter = TokenMeter()
-    guard = container.guardrails
-
-    # Guardrails input check — before the model runs. A block short-circuits the
-    # whole request: no agent, no retrieval, no tokens spent. No-op when
-    # safety.enabled is false (guard.check_input returns an `allow`).
-    v_in = await _guard_input(guard, req.question)
-    if v_in is not None and v_in.blocked:
-        refusal = v_in.refusal_message or _REFUSAL
-        await _save_turn(db, thread_id, req.question, refusal, [], model_name)
-        if stream:
-            return EventSourceResponse(sse_refusal(refusal))
-        return _response(refusal, [], [], _safety_info(v_in, "input"))
-
-    # Closed-domain gate: only answer when the knowledge base actually covers the
-    # question. One probe retrieval; if nothing clears retrieval.min_relevance, we
-    # refuse here — an off-topic question gets an honest "not in the KB" instead of
-    # a general-knowledge answer. min_relevance = 0 disables the gate.
-    if not await _gate(
-        service, req.question, container, user.tenant_id, meter, shelf.slug
-    ):
-        # The probe still cost tokens under a generative reranker, and a refused
-        # question is exactly when a caller would otherwise retry for free.
-        _bill_step(meter, refused="off_topic")
-        await _book(request, container, user, meter, {"style": req.style,
-                                                      "preset": preset,
-                                                      "refused": "off_topic"})
-        await _save_turn(db, thread_id, req.question, CLOSED_DOMAIN_REFUSAL, [], model_name)
-        if stream:
-            return EventSourceResponse(sse_message(CLOSED_DOMAIN_REFUSAL))
-        return _response(CLOSED_DOMAIN_REFUSAL, [], [])
-
-    if stream:
-        async def _out_guard(answer, sources):
-            return await guard.check_output(
-                req.question, answer, docs=_context_docs(sources)
-            )
-
-        return EventSourceResponse(
-            sse_answer(
-                service, req.question, req.style, req.thread_id, user.tenant_id,
-                redis_client=container.redis, model=model,
-                shelf=shelf.slug, preset=preset,
-                recorder=getattr(request.app.state, "usage", None),
-                account_id=user.user_id,
-                # The same meter the probe already charged to, so the stream
-                # bills one total rather than forgetting the retrieval half.
-                meter=meter,
-                output_guard=_out_guard if guard.enabled else None,
-                on_complete=lambda answer, sources: _save_turn(
-                    db, thread_id, req.question, answer, sources, model_name
-                ),
-            )
+    def ask(**meta) -> Awaitable[Answered]:
+        return run_question(
+            request=request, container=container, service=service, user=user,
+            question=req.question, style=req.style, preset=preset, shelf=shelf.slug,
+            thread_id=req.thread_id, model=model, model_name=model_name, meta=meta,
         )
-    # Async, not sync-in-threadpool: the API's checkpointer is the async saver,
-    # which refuses sync `.invoke()`.
-    #
-    # The reviewed path is only reachable here, on the non-streaming branch:
-    # once tokens are on the wire an answer cannot be withdrawn or repaired,
-    # which is the same reason the output guard degrades to advisory when
-    # streaming (see `api/streaming.py`).
-    answer_for = service.areview if service.review_enabled else service.aanswer
-    result = await answer_for(
-        req.question, style=req.style, thread_id=req.thread_id,
-        user_id=user.tenant_id, model=model, meter=meter,
-        shelf=shelf.slug, preset=preset,
-    )
-    answer, sources, tool_calls = result.answer, result.sources, result.tool_calls
-    # Read off the run, not the final text: the agent's tool loop resends the
-    # whole prompt every turn, so the visible answer is a small fraction of what
-    # the question actually cost. Captured before the guard can swap the text —
-    # the model has already run, and billing the refusal that replaces a blocked
-    # answer would make the most expensive requests the cheapest ones.
-    billable_in = result.input_tokens
-    billable = result.output_tokens or estimate_tokens(answer)
 
-    # Citation review (deterministic, no tokens): drops the sources behind a
-    # refusal and sorts the ones the answer cited to the front.
-    sources, citations = _review_citations(answer, result)
+    if not stream:
+        done = await ask(stream=False)
+        await _save_turn(db, thread_id, req.question, done.answer, done.sources, model_name)
+        return _response(done.answer, done.sources, done.tool_calls, done.safety, done.cited)
 
-    # Guardrails output check — the non-streaming path can enforce fully: block
-    # (withhold the answer) or redact (swap in the sanitized, PII-clean text).
-    # The verdict rides back on the response so the UI can show why.
-    safety = None
-    v_out = await _guard_output(guard, req.question, answer, sources)
-    if v_out is not None:
-        if v_out.blocked:
-            answer, sources, tool_calls = (v_out.refusal_message or _REFUSAL), [], []
-            citations = None
-        elif v_out.modified and v_out.sanitized_output is not None:
-            answer = v_out.sanitized_output
-        safety = _safety_info(v_out, "output")
+    # Streamed: the same run, with its steps and drafts relayed as they happen
+    # and the guarded answer sent last. A tracer is bound when tracing is on, so
+    # the chat can light up the pipeline and link the run to the inspector.
+    store = getattr(request.app.state, "trace_store", None)
+    tracer = None
+    if container.settings.trace.enabled and store is not None:
+        pipeline = trace_steps.REVIEW if service.review_enabled else trace_steps.QUERY
+        tracer = live_tracer(container, pipeline, user.tenant_id)
 
-    _bill_step(meter, style=req.style, preset=preset, model=model_name)
-    await record_answer_tokens(
-        getattr(request.app.state, "usage", None), container.redis,
-        tenant_id=user.tenant_id, account_id=user.user_id,
-        tokens=billable, input_tokens=billable_in,
-        meta={"style": req.style, "preset": preset, "stream": False},
-    )
-    await _save_turn(db, thread_id, req.question, answer, sources, model_name)
-    return _response(
-        answer, sources, tool_calls, safety,
-        cited=citations.cited if citations else frozenset(),
+    async def run() -> LiveFinal:
+        done = await ask(stream=True)
+        # Only the text that cleared the guard is kept. The drafts the reader
+        # watched being written are never stored.
+        await _save_turn(db, thread_id, req.question, done.answer, done.sources, model_name)
+        return LiveFinal(
+            answer=done.answer,
+            sources=done.source_payload(),
+            safety=done.safety.model_dump() if done.safety else None,
+            outcome=done.outcome,
+            trace_id=tracer.trace_id if tracer else None,
+        )
+
+    def keep_trace(final: LiveFinal | None, failure: BaseException | None) -> None:
+        if tracer is None or store is None:
+            return
+        tracer.finalize(
+            status="error" if failure else "ok",
+            title=req.question,
+            outcome=final.outcome if final else "error",
+            model=model_name, shelf=shelf.slug, preset=preset,
+        )
+        store.save(tracer.to_dict())
+
+    return EventSourceResponse(
+        sse_live(run, tracer=tracer, mask=container.guardrails.enabled, on_finish=keep_trace)
     )
 
 

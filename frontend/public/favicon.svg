@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 24 24">
+  <style>g, circle { color: #0a141a } @media (prefers-color-scheme: dark) { g, circle { color: #f2f7f5 } }</style>
+  <g stroke="currentColor" stroke-linecap="round">
+    <line x1="-11" y1="0" x2="11" y2="0" stroke-width="1.4" transform="rotate(90)"/>
+    <line x1="-11" y1="0" x2="11" y2="0" stroke-width="1.4" transform="rotate(150)"/>
+    <line x1="-11" y1="0" x2="11" y2="0" stroke-width="1.4" transform="rotate(210)"/>
+    <line x1="-6" y1="0" x2="6" y2="0" stroke-width="1" stroke-opacity="0.6"/>
+  </g>
+  <circle r="3.2" fill="currentColor"/>
+</svg>

@@ -56,7 +56,7 @@ export default function ResetPassword() {
       footer={
         <>
           Didn't get a code?{" "}
-          <Link to="/forgot-password" className="font-medium text-accent hover:underline">
+          <Link to="/forgot-password" className="font-medium text-strong underline decoration-line/30 underline-offset-[3px] hover:decoration-star">
             Send another
           </Link>
         </>

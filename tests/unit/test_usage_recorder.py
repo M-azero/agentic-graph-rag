@@ -154,26 +154,25 @@ async def test_a_dead_redis_does_not_break_the_answer():
 def test_every_answer_path_books_tokens():
     """Guards the regression directly: if a handler that produces an answer
     stops recording, this fails rather than the meter quietly reading 0."""
-    from graphrag.api import streaming
     from graphrag.api.routers import query
 
-    for fn in (query.query, query.compare, streaming.sse_answer):
+    # `run_question` is the one pipeline behind `/query` (streamed or not) and
+    # the inspector's traced run; `/compare` still has its own.
+    for fn in (query.run_question, query.compare):
         assert "record_answer_tokens" in inspect.getsource(fn), (
             f"{fn.__name__} produces an answer without booking its tokens"
         )
 
 
-def test_non_streaming_paths_measure_before_the_guard_can_swap_the_text():
+def test_answer_paths_measure_before_the_guard_can_swap_the_text():
     """The model has already run and spent the tokens by the time the output
     guard decides to block. Billing the short refusal that replaces the answer
     would make the most expensive requests the cheapest."""
     from graphrag.api.routers import query
 
-    for fn in (query.query, query.compare):
+    for fn in (query.run_question, query.compare):
         src = inspect.getsource(fn)
-        # `v_out.blocked` is the branch that swaps the answer for a refusal —
-        # anchor on that rather than on check_output, which also appears in the
-        # streaming closure further up.
+        # `v_out.blocked` is the branch that swaps the answer for a refusal.
         assert src.index("estimate_tokens(answer)") < src.index("v_out.blocked"), (
             f"{fn.__name__} measures the answer after the guard may have replaced it"
         )

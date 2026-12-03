@@ -118,9 +118,13 @@ the app down.
 
 The safety layer doesn't just observe — it **enforces and explains**. On the
 non-streaming answer path a `block` verdict withholds the answer and a redaction
-swaps in the PII-clean text *before* either reaches the browser, and the verdict
-rides back on the response so the UI shows the reader *why* an answer was blocked,
-flagged, or redacted. The judge behind it is any OpenAI-compatible model you point
+swaps in the PII-clean text *before* either reaches the browser. Chat streams the
+answer word by word instead, so there the guard works as *stream, then retract*:
+anything shaped like an e-mail address or a credential is masked before it leaves
+the server, the output guard still rules on the whole answer, and a block retracts
+the draft on screen while a redaction rewrites it in place — only the text the guard
+cleared is ever saved. Either way the verdict rides back with the answer so the UI
+shows the reader *why* an answer was blocked, flagged, or redacted. The judge behind it is any OpenAI-compatible model you point
 it at — `GUARD_LLM_PROVIDER` / `_MODEL` / `_BASE_URL` / `_API_KEY`, from a hosted
 Gemini/DeepSeek to a local Ollama, or `mock` for an offline, key-free run.
 
@@ -226,7 +230,8 @@ docker compose exec api graphrag promote-admin you@example.com
 ```
 
 **The whole workflow lives in the browser:** drag-and-drop document upload with
-per-file ingest progress, streaming chat that shows the **sources** behind every
+per-file ingest progress streamed stage by stage, a chat that streams each answer
+word by word while its pipeline stages light up, with the **sources** behind every
 answer, an account page with your usage against your limits, and — for admins —
 users, limits, usage charts and per-tenant graph inspection.
 
@@ -342,6 +347,7 @@ curl -H "Authorization: Bearer grk_…" -X POST localhost:8000/query \
 | `POST` | `/ingest` | Ingest a server-side path (under `data/`) **or an http(s) URL** (background job). |
 | `POST` | `/ingest/upload` | Upload and ingest a file. |
 | `GET`  | `/ingest/{job_id}` | Check ingest progress. |
+| `GET`  | `/ingest/{job_id}/events` | Follow one ingest live (SSE): `status` and `step` events until `done`. |
 | `GET`  | `/ingest/files` | List your uploaded files and slots used. `?shelf_id=` narrows to one shelf. |
 | `DELETE` | `/ingest/files/{file_id}` | Delete a file, its chunks and orphaned entities, and free its slot. |
 | `GET`  | `/usage` | Per-user token usage (admin-gated). |
@@ -706,7 +712,9 @@ This is built to run as a controllable service, not just a demo. What's in place
 - **Enforced safety verdicts.** With `safety.enabled`, the guard screens every
   question before the agent and every answer after; on the non-streaming path a
   block withholds the answer and a redaction swaps in the PII-clean text before
-  the browser sees it, with the verdict surfaced in the UI. The judge is any
+  the browser sees it. The streaming chat masks e-mails and credentials in flight,
+  then retracts a blocked draft or rewrites a redacted one when the guard rules,
+  and saves only the cleared text. The verdict is surfaced in the UI either way. The judge is any
   OpenAI-compatible model (`GUARD_LLM_*`), or `mock` for an offline run.
 - **Prompt-injection hardening.** Retrieved documents are attacker-controlled, so
   everything a tool returns is sanitized (control characters, chat-template

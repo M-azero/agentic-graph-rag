@@ -1,116 +1,198 @@
 import clsx from "clsx";
-import { ShieldAlert } from "lucide-react";
+import { ShieldAlert, ShieldCheck } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
-import type { SafetyInfo, Source } from "../../api";
+import type { SafetyInfo, Source, TraceStep } from "../../api";
+import { stations } from "../../lib/run";
 import { Markdown } from "./Markdown";
+import { RunStrip } from "./RunStrip";
 import { Sources } from "./Sources";
 
 export interface Turn {
   role: "user" | "assistant";
+  /** What is on screen: the current draft while live, the final answer after. */
   content: string;
   sources?: Source[];
-  activity?: string;
   error?: string;
   safety?: SafetyInfo;
+  // -- the live run ----------------------------------------------------------
+  live?: boolean;
+  steps?: TraceStep[];
+  tool?: string;
+  /** "answer" while the agent writes, "revision" when the reviewer rewrites. */
+  draftKind?: string;
+  /** From `final`: ok | flagged | refused | off_topic | blocked | redacted. */
+  outcome?: string;
+  traceId?: string | null;
+  /** The draft the guard withdrew, kept just long enough to leave visibly. */
+  withdrawn?: string;
 }
-
-// The safety verdict the guard returned for this answer, if it did more than
-// allow. Block reads as an error; flag/redacted as a softer warning.
-function SafetyBanner({ safety }: { safety: SafetyInfo }) {
-  const label =
-    safety.action === "block"
-      ? "Blocked by the safety check"
-      : safety.action === "redacted"
-        ? "Sensitive content was redacted by the safety check"
-        : "Flagged by the safety check";
-  return (
-    <div
-      className={clsx(
-        "mb-2 flex items-start gap-2 rounded-md px-3 py-2 text-sm",
-        safety.action === "block"
-          ? "bg-danger/10 text-danger"
-          : "bg-caution/10 text-caution",
-      )}
-    >
-      <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-      <span>
-        {label}
-        {safety.reasons.length > 0 && <> — {safety.reasons.join(", ")}</>}
-      </span>
-    </div>
-  );
-}
-
-// The agent's tool names are implementation detail; these are what the user
-// sees while it retrieves, so the pause before the first token is explained
-// rather than silent.
-const TOOL_LABELS: Record<string, string> = {
-  hybrid_search: "Searching your documents",
-  vector_search: "Finding related passages",
-  graph_neighbors: "Following graph connections",
-  expand_subgraph: "Exploring the knowledge graph",
-  get_entity: "Looking up an entity",
-  fulltext_search: "Searching for exact terms",
-  compare: "Gathering evidence to compare",
-  global_search: "Reviewing the whole collection",
-};
 
 export function Message({ turn }: { turn: Turn }) {
-  const isUser = turn.role === "user";
-
-  if (isUser) {
+  if (turn.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-xl rounded-br-md border border-accent/25 bg-accent-soft/80 px-4 py-2.5 text-base leading-relaxed text-strong">
-          <p className="whitespace-pre-wrap">{turn.content}</p>
-        </div>
+        <p className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-plate-2 px-4 py-2.5 text-base text-strong">
+          {turn.content}
+        </p>
       </div>
     );
   }
 
-  const waiting = !turn.content && !turn.error;
+  const hasRun = (turn.steps?.length ?? 0) > 0;
+  const waiting = turn.live && !turn.content;
 
   return (
-    <div className="flex gap-3">
-      {/* A single lit node rather than a sparkle: the answer is read off the
-          graph, and while it's being read the node pulses. */}
-      <span className="mt-1.5 flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden>
-        <span
-          className={clsx(
-            "h-2.5 w-2.5 rounded-full bg-accent shadow-glow",
-            waiting && "animate-pulse",
-          )}
+    <article className="flex flex-col gap-4">
+      {(hasRun || turn.live) && (
+        <RunStrip
+          steps={turn.steps ?? []}
+          finished={!turn.live}
+          traceId={turn.traceId}
+          tool={turn.tool}
         />
-      </span>
+      )}
 
-      <div className="min-w-0 flex-1">
-        {waiting && (
-          <div className="flex items-center gap-2 text-sm text-muted">
-            <span>
-              {turn.activity
-                ? (TOOL_LABELS[turn.activity] ?? "Working")
-                : "Thinking"}
-              …
-            </span>
-          </div>
-        )}
+      {turn.withdrawn && <Withdrawn text={turn.withdrawn} />}
+      {turn.outcome && <Verdict outcome={turn.outcome} safety={turn.safety} />}
 
-        {turn.safety && <SafetyBanner safety={turn.safety} />}
+      {waiting && <Activity turn={turn} />}
 
-        {turn.content && <Markdown>{turn.content}</Markdown>}
+      {turn.live && turn.draftKind === "revision" && turn.content && (
+        <p className="text-sm text-muted">
+          The review found a problem with the first draft and is rewriting it.
+        </p>
+      )}
 
-        {turn.error && (
-          <p
-            className={clsx(
-              "rounded-md bg-danger/10 px-3 py-2 text-sm text-danger",
-              turn.content && "mt-3",
-            )}
-          >
-            {turn.error}
-          </p>
-        )}
+      {turn.content && (
+        // Keyed on the draft kind and the outcome, so a rewrite (revision,
+        // redaction, retraction) develops in fresh rather than morphing.
+        <div
+          key={`${turn.draftKind ?? ""}:${turn.outcome ?? "live"}`}
+          className={clsx(
+            "animate-develop",
+            turn.live ? "ink-developing" : "ink-fixed",
+            (turn.outcome === "refused" || turn.outcome === "off_topic") && "text-muted",
+          )}
+          aria-live={turn.live ? "off" : "polite"}
+          aria-busy={turn.live || undefined}
+        >
+          <Markdown>{turn.content}</Markdown>
+        </div>
+      )}
 
-        {turn.sources && <Sources sources={turn.sources} />}
+      {turn.error && (
+        <p role="alert" className="rounded-md border border-danger/30 bg-danger/[0.08] px-3 py-2 text-sm text-danger">
+          {turn.error}
+        </p>
+      )}
+
+      {turn.sources && turn.sources.length > 0 && <Sources sources={turn.sources} />}
+    </article>
+  );
+}
+
+/** One line on what the run is doing before the first word arrives. Read off
+ *  the station that is working, so it is never a generic "thinking". */
+function Activity({ turn }: { turn: Turn }) {
+  const running = stations(turn.steps ?? [], false).filter((s) => s.state === "running");
+  const current = running[running.length - 1];
+  const text = current
+    ? ACTIVITY[current.id] ?? `${current.label}…`
+    : turn.tool
+      ? "Searching your documents…"
+      : "Starting…";
+  return (
+    <p className="flex items-center gap-2 text-sm text-muted" role="status">
+      <span className="h-1.5 w-1.5 animate-twinkle rounded-full bg-strong" aria-hidden />
+      {text}
+    </p>
+  );
+}
+
+const ACTIVITY: Record<string, string> = {
+  screen: "Checking the question…",
+  gate: "Checking your documents cover this…",
+  agent: "Choosing how to search…",
+  vector: "Searching by meaning…",
+  graph: "Following connections in the graph…",
+  keyword: "Looking for the exact terms…",
+  fuse: "Merging what the searches found…",
+  rerank: "Ranking the best passages…",
+  review: "Reviewing the draft…",
+  cite: "Checking the citations…",
+  guard: "Running the output guard…",
+};
+
+/** What the guard (or the gate) decided, when it decided anything a reader
+ *  should know about. A clean answer says nothing. */
+function Verdict({ outcome, safety }: { outcome: string; safety?: SafetyInfo }) {
+  const reasons = safety?.reasons?.length ? safety.reasons.join(", ") : "";
+  if (outcome === "blocked") {
+    return (
+      <Note tone="danger" icon={<ShieldAlert className="h-4 w-4" />}>
+        {safety?.stage === "input"
+          ? "The input guard stopped this question before anything ran."
+          : "The output guard withheld the answer that was being written."}
+        {reasons && <span className="text-muted"> Reason: {reasons}.</span>}
+      </Note>
+    );
+  }
+  if (outcome === "redacted") {
+    return (
+      <Note tone="caution" icon={<ShieldCheck className="h-4 w-4" />}>
+        The output guard rewrote this answer to remove sensitive details.
+        {reasons && <span className="text-muted"> {reasons}.</span>}
+      </Note>
+    );
+  }
+  if (outcome === "flagged") {
+    return (
+      <Note tone="caution" icon={<ShieldAlert className="h-4 w-4" />}>
+        The output guard flagged this answer. Check it against the sources.
+        {reasons && <span className="text-muted"> {reasons}.</span>}
+      </Note>
+    );
+  }
+  return null;
+}
+
+function Note({
+  tone,
+  icon,
+  children,
+}: {
+  tone: "danger" | "caution";
+  icon: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <p
+      className={clsx(
+        "flex items-start gap-2 text-sm animate-develop",
+        tone === "danger" ? "text-danger" : "text-caution",
+      )}
+    >
+      <span className="mt-0.5 shrink-0">{icon}</span>
+      <span>{children}</span>
+    </p>
+  );
+}
+
+/** The draft the guard pulled back. It does not vanish: it dims, blurs and
+ *  folds away, so the reader sees that something was withdrawn rather than
+ *  wondering where the paragraph went. Then it is gone from the page. */
+function Withdrawn({ text }: { text: string }) {
+  const [gone, setGone] = useState(false);
+  if (gone) return null;
+  return (
+    <div
+      aria-hidden
+      className="grid motion-safe:animate-[withdraw_700ms_cubic-bezier(0.77,0,0.175,1)_200ms_both] motion-reduce:animate-[fade_300ms_reverse_both]"
+      onAnimationEnd={() => setGone(true)}
+    >
+      <div className="min-h-0 overflow-hidden text-body line-through decoration-danger/40">
+        <Markdown>{text}</Markdown>
       </div>
     </div>
   );

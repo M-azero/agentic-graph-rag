@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { createBrowserRouter, Navigate, RouterProvider } from "react-router-dom";
 
 import { AppShell } from "./components/AppShell";
+import { Spinner } from "./components/ui";
 import "./index.css";
 import { AuthProvider, RequireAuth } from "./lib/auth";
 import { ThemeProvider } from "./lib/theme";
@@ -24,8 +25,8 @@ const Pipeline = lazy(() => import("./routes/Pipeline"));
 
 function Loading() {
   return (
-    <div className="flex h-full items-center justify-center">
-      <div className="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-accent" />
+    <div className="flex h-full items-center justify-center" role="status" aria-label="Loading">
+      <Spinner className="h-5 w-5 text-muted" />
     </div>
   );
 }

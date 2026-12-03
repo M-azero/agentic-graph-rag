@@ -72,7 +72,7 @@ export default function Verify() {
           : "Enter your email and the 6-digit code we sent."
       }
       footer={
-        <Link to="/login" className="font-medium text-accent hover:underline">
+        <Link to="/login" className="font-medium text-strong underline decoration-line/30 underline-offset-[3px] hover:decoration-star">
           Back to sign in
         </Link>
       }
@@ -125,7 +125,7 @@ export default function Verify() {
             <button
               type="button"
               onClick={resend}
-              className="font-medium text-accent hover:underline"
+              className="font-medium text-strong underline decoration-line/30 underline-offset-[3px] hover:decoration-star"
             >
               Send a new code
             </button>

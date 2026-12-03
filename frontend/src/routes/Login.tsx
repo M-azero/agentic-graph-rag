@@ -65,7 +65,7 @@ export default function Login() {
       footer={
         <>
           No account?{" "}
-          <Link to="/signup" className="font-medium text-accent hover:underline">
+          <Link to="/signup" className="font-medium text-strong underline decoration-line/30 underline-offset-[3px] hover:decoration-star">
             Create one
           </Link>
         </>
@@ -98,7 +98,7 @@ export default function Login() {
         <div className="flex justify-end">
           <Link
             to="/forgot-password"
-            className="text-sm text-muted hover:text-accent hover:underline"
+            className="text-sm text-muted underline-offset-[3px] hover:text-strong hover:underline"
           >
             Forgot your password?
           </Link>

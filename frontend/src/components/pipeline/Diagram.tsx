@@ -1,127 +1,215 @@
-// The diagram. Hand-rolled SVG rather than a graph library: the layout is
-// fixed and hand-placed (see lib/pipeline.ts), so all a library would add is
-// ~100 kB to a bundle this app has kept deliberately small.
+// The diagram, drawn as a star-forming region.
 //
-// Colour comes entirely from the app's semantic tokens, so light and dark are
-// one set of class names — and `currentColor` on the edges means a stroke
-// follows whatever text colour its group carries.
+// Every block is a star on its hand-placed position (lib/pipeline.ts), joined
+// by filaments. Nothing is lit until the run reaches it: a block that starts
+// working flares with diffraction spikes and the gas around it begins to glow
+// in its emission line — OIII for the vector half, H-alpha for the graph, SII
+// for exact terms. By the end of a run the gas shows where the work went, and
+// each star's size shows how long it took.
+//
+// Hand-rolled SVG: the layout is fixed, so a graph library would only add
+// weight. Colour comes from the theme tokens, so both exposures are one set of
+// class names.
 
 import clsx from "clsx";
+import { useEffect, useRef, useState } from "react";
 
 import type { PipelineGraph } from "../../api";
+import { pulse } from "../../lib/nebula";
 import {
   extent,
+  formatMs,
   headline,
   LANE_LABELS,
   NODE_H,
   NODE_W,
+  nodeChannel,
   place,
   type NodeRun,
   type NodeState,
   type PlacedNode,
 } from "../../lib/pipeline";
 
-const STATE_CLASS: Record<NodeState, string> = {
-  // Dashed: this block has not been reached yet. The distinction from `skipped`
-  // matters — one is "not yet", the other is "ran and had nothing to do".
-  idle: "fill-surface stroke-muted/50 [stroke-dasharray:4_3]",
-  running: "fill-accent-soft stroke-accent",
-  ok: "fill-surface stroke-positive",
-  error: "fill-surface stroke-danger",
-  skipped: "fill-raised stroke-muted/40",
-};
-
-const LABEL_CLASS: Record<NodeState, string> = {
-  idle: "fill-muted",
-  running: "fill-strong",
-  ok: "fill-strong",
-  error: "fill-danger",
-  skipped: "fill-muted",
-};
+const TEXT = { oiii: "text-oiii", halpha: "text-halpha", sii: "text-sii", star: "text-strong" } as const;
 
 interface Props {
   graph: PipelineGraph;
   runs: Record<string, NodeRun>;
   selected: string | null;
   onSelect: (name: string) => void;
+  /** Scale the drawing to its container instead of scrolling at 1:1. */
+  fit?: boolean;
 }
 
-export function Diagram({ graph, runs, selected, onSelect }: Props) {
+/** Where a block's star sits: the centre of its old box, nudged by a fixed
+ *  per-name offset so the field reads as a sky rather than a grid. The nudge
+ *  is small enough that parallel legs still read as parallel. */
+function centre(node: PlacedNode): { x: number; y: number } {
+  let h = 0;
+  for (const c of node.name) h = (h * 31 + c.charCodeAt(0)) | 0;
+  const jx = ((h & 0xff) / 255 - 0.5) * 22;
+  const jy = (((h >> 8) & 0xff) / 255 - 0.5) * 14;
+  return { x: node.pos.x + NODE_W / 2 + jx, y: node.pos.y + NODE_H / 2 + jy };
+}
+
+export function Diagram({ graph, runs, selected, onSelect, fit }: Props) {
   const nodes = place(graph);
-  const byName = new Map(nodes.map((n) => [n.name, n]));
-  const { width, height } = extent(nodes);
+  const { width, height: baseHeight } = extent(nodes);
   const lanes = LANE_LABELS[graph.pipeline] ?? [];
 
+  // Fitted, the drawing shrinks with its frame; stars and labels are scaled
+  // back up by the same factor (within reason) so they keep their size on
+  // screen while the distances between them shrink.
+  const drawing = useRef<SVGSVGElement>(null);
+  const [textScale, setTextScale] = useState(1);
+  useEffect(() => {
+    if (!fit || !drawing.current) return;
+    const el = drawing.current;
+    const measure = () => {
+      const shown = el.getBoundingClientRect().width || width;
+      setTextScale(Math.min(1.9, Math.max(1, (width + 40) / shown)));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit, width]);
+
+  // Rows spread apart by the same factor, so enlarged labels in parallel legs
+  // keep the gap between them; only the distances along the run shrink.
+  const sy = fit ? textScale : 1;
+  const at = new Map(
+    nodes.map((n) => {
+      const c = centre(n);
+      return [n.name, { x: c.x, y: c.y * sy }] as const;
+    }),
+  );
+  const height = baseHeight * sy;
+  const anyRun = Object.keys(runs).length > 0;
+
+  // Ignite the page's nebula in this block's colour as it starts working.
+  const seen = useRef(new Map<string, NodeState>());
+  useEffect(() => {
+    for (const [name, run] of Object.entries(runs)) {
+      if (run.state === "running" && seen.current.get(name) !== "running") {
+        pulse(nodeChannel(name), 0.7);
+      }
+      seen.current.set(name, run.state);
+    }
+  }, [runs]);
+
   return (
-    // The wide diagram scrolls inside its own box; the page never scrolls
-    // sideways. `max-h` keeps a tall pipeline from pushing the panels below it
-    // off-screen — it scrolls vertically inside the box instead.
-    <div className="max-h-[70vh] overflow-auto rounded-lg border border-border bg-canvas/40 p-4">
+    // The wide diagram scrolls inside its own frame; the page never scrolls
+    // sideways.
+    <div
+      className={clsx(
+        "relative rounded-lg bg-void/70 ring-1 ring-inset ring-line/10",
+        fit ? "overflow-x-auto" : "max-h-[72vh] overflow-auto",
+      )}
+    >
       <svg
-        viewBox={`-8 -28 ${width + 16} ${height + 36}`}
-        // BOTH dimensions as attributes, 1:1 with the viewBox. Setting only
-        // `width` and leaving height to CSS `auto` lets the box collapse while
-        // the content still draws full size — the diagram then spills out and
-        // overlaps whatever is below it, and re-renders to a different height.
-        // An explicit height makes the box exactly bound the drawing.
-        width={width + 16}
-        height={height + 36}
-        style={{ display: "block", maxWidth: "none" }}
-        role="img"
-        aria-label={`${graph.pipeline} pipeline`}
+        ref={drawing}
+        viewBox={`-20 -48 ${width + 40} ${height + 84}`}
+        // Both dimensions as attributes, 1:1 with the viewBox, so the frame
+        // exactly bounds the drawing. Fitted, it scales with its container
+        // down to a width where the labels still read, then scrolls.
+        width={fit ? "100%" : width + 40}
+        height={fit ? undefined : height + 84}
+        // Narrower than this the labels would collide; a phone scrolls the
+        // drawing sideways instead.
+        className={fit ? "block h-auto min-w-[1000px] lg:min-w-[760px]" : undefined}
+        style={fit ? undefined : { display: "block", maxWidth: "none" }}
+        role="group"
+        aria-label={`${graph.pipeline} pipeline: ${nodes.length} stages`}
       >
         <defs>
-          <marker
-            id="arrow"
-            viewBox="0 0 8 8"
-            refX="7"
-            refY="4"
-            markerWidth="5"
-            markerHeight="5"
-            orient="auto-start-reverse"
-          >
-            <path d="M0,1 L7,4 L0,7 z" className="fill-muted/60" />
-          </marker>
+          {(["oiii", "halpha", "sii", "star"] as const).map((c) => (
+            <radialGradient key={c} id={`gas-${c}`}>
+              <stop offset="0%" stopColor={`rgb(var(--${c === "star" ? "star" : c}))`} stopOpacity={0.5} />
+              <stop offset="45%" stopColor={`rgb(var(--${c === "star" ? "star" : c}))`} stopOpacity={0.16} />
+              <stop offset="100%" stopColor={`rgb(var(--${c === "star" ? "star" : c}))`} stopOpacity={0} />
+            </radialGradient>
+          ))}
         </defs>
 
+        {/* The gas: one soft cloud per block that has run, brighter where the
+            work was longer. Screened together on the dark exposure, printed
+            as density on the light plate. */}
+        <g className="mix-blend-multiply dark:mix-blend-screen" aria-hidden>
+          {nodes.map((node) => {
+            const run = runs[node.name];
+            if (!run || run.state === "skipped" || run.state === "idle") return null;
+            const p = at.get(node.name)!;
+            const channel = nodeChannel(node.name);
+            const r = 70 + Math.min(70, Math.log10(run.totalMs + 1) * 22);
+            return (
+              <circle
+                key={node.name}
+                cx={p.x}
+                cy={p.y}
+                r={r}
+                fill={`url(#gas-${channel})`}
+                // Fades in once, when the run first reaches the block.
+                className={clsx(
+                  "animate-[fade_900ms_cubic-bezier(0.23,1,0.32,1)_both]",
+                  channel === "star" ? "opacity-40" : "opacity-90",
+                )}
+              />
+            );
+          })}
+        </g>
+
         {lanes.map((lane) => (
-          <text
-            key={lane.row}
-            x={-4}
-            y={lane.row * 92 - 8}
-            className="fill-muted text-[11px] font-medium"
-          >
+          <text key={lane.row} x={-8} y={lane.row * 92 * sy - 4} className="fill-muted" style={{ fontSize: 11 * textScale }}>
             {lane.label}
           </text>
         ))}
 
+        {/* Filaments. Lit when the block they lead to has run; a filament
+            into a block that is working right now carries travelling light. */}
         {graph.edges.map((edge) => {
-          const from = byName.get(edge.from);
-          const to = byName.get(edge.to);
-          if (!from || !to) return null;
+          const a = at.get(edge.from);
+          const b = at.get(edge.to);
+          if (!a || !b) return null;
+          const target = runs[edge.to];
+          const lit = target && target.state !== "skipped";
+          const live = target?.state === "running";
+          const d = filament(a, b);
           return (
-            <path
-              key={`${edge.from}->${edge.to}`}
-              d={edgePath(from, to)}
-              className={clsx(
-                "fill-none stroke-muted/45",
-                // An edge into a block that ran is drawn solid; the rest of the
-                // graph stays visible but recedes.
-                runs[edge.to] ? "opacity-100" : "opacity-40",
+            <g key={`${edge.from}->${edge.to}`} aria-hidden>
+              <path
+                d={d}
+                className={clsx(
+                  "fill-none transition-[stroke-opacity] duration-500",
+                  lit ? "stroke-strong" : "stroke-line",
+                )}
+                strokeOpacity={lit ? 0.42 : anyRun ? 0.12 : 0.22}
+                strokeWidth={1}
+              />
+              {live && (
+                <path
+                  d={d}
+                  className={clsx("motion-travel fill-none", TEXT[nodeChannel(edge.to)])}
+                  stroke="currentColor"
+                  strokeWidth={1.6}
+                  strokeLinecap="round"
+                  strokeDasharray="6 18"
+                  style={{ animation: "filament 900ms linear infinite" }}
+                />
               )}
-              strokeWidth={1.5}
-              markerEnd="url(#arrow)"
-            />
+            </g>
           );
         })}
 
         {nodes.map((node) => (
-          <Node
+          <Star
             key={node.name}
             node={node}
+            p={at.get(node.name)!}
             run={runs[node.name]}
             selected={selected === node.name}
             onSelect={onSelect}
+            k={textScale}
           />
         ))}
       </svg>
@@ -129,120 +217,140 @@ export function Diagram({ graph, runs, selected, onSelect }: Props) {
   );
 }
 
-function Node({
+function Star({
   node,
+  p,
   run,
   selected,
   onSelect,
+  k,
 }: {
   node: PlacedNode;
+  p: { x: number; y: number };
   run: NodeRun | undefined;
   selected: boolean;
   onSelect: (name: string) => void;
+  /** Label and star scale, for a fitted drawing. */
+  k: number;
 }) {
   const state: NodeState = run?.state ?? "idle";
+  const channel = nodeChannel(node.name);
   const count = run?.steps.length ?? 0;
-  const summary = run ? headline(node.name, run) : "";
+  const readout = run ? headline(node.name, run) || formatMs(run.totalMs) : node.optional ? "optional" : "";
+  const color = state === "error" ? "text-danger" : TEXT[channel];
+  // Magnitude: a star's size is how much of the run's time it took.
+  const r =
+    state === "ok" || state === "error"
+      ? 4 + Math.min(6, Math.log10((run?.totalMs ?? 0) + 1) * 1.8)
+      : state === "running"
+        ? 5.5
+        : 3.5;
 
   return (
     <g
-      transform={`translate(${node.pos.x}, ${node.pos.y})`}
+      transform={`translate(${p.x}, ${p.y}) scale(${k})`}
       onClick={() => onSelect(node.name)}
-      className="cursor-pointer"
+      className={clsx("group cursor-pointer outline-none", color)}
       role="button"
       tabIndex={0}
+      aria-pressed={selected}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onSelect(node.name);
         }
       }}
-      aria-label={`${node.label}: ${state}`}
+      aria-label={`${node.label}: ${STATE_WORD[state]}${readout ? `, ${readout}` : ""}${count > 1 ? `, ran ${count} times` : ""}`}
     >
-      {/* A block that runs many times is drawn as a stack, so "this happened
-          once" and "this happened nine times" are different at a glance. */}
-      {node.repeats && count > 1 && (
-        <rect
-          x={4}
-          y={4}
-          width={NODE_W}
-          height={NODE_H}
-          rx={8}
-          className={clsx(STATE_CLASS[state], "opacity-40")}
-          strokeWidth={1.5}
-        />
-      )}
-      <rect
-        width={NODE_W}
-        height={NODE_H}
-        rx={8}
-        className={STATE_CLASS[state]}
-        strokeWidth={selected ? 2.5 : 1.5}
-      />
-      {state === "running" && (
-        <rect
-          width={NODE_W}
-          height={NODE_H}
-          rx={8}
-          className="fill-none stroke-accent"
-          strokeWidth={2}
-        >
-          <animate
-            attributeName="opacity"
-            values="1;0.25;1"
-            dur="1.2s"
-            repeatCount="indefinite"
-          />
-        </rect>
-      )}
+      {/* Hit area well past the star itself. */}
+      <rect x={-56} y={-22} width={112} height={64} fill="transparent" />
 
-      <text x={12} y={22} className={clsx(LABEL_CLASS[state], "text-[12px] font-medium")}>
+      {/* Reticle: the selected star, framed as a telescope would frame it. */}
+      <g
+        className={clsx(
+          "text-strong transition-[opacity,transform] duration-200 ease-out",
+          selected ? "opacity-100" : "opacity-0 group-hover:opacity-40 group-focus-visible:opacity-100",
+        )}
+        aria-hidden
+      >
+        <circle r={17} fill="none" stroke="currentColor" strokeOpacity={0.55} strokeWidth={1} />
+        {[0, 90, 180, 270].map((a) => (
+          <line key={a} x1={20} x2={26} y1={0} y2={0} stroke="currentColor" strokeWidth={1} transform={`rotate(${a})`} />
+        ))}
+      </g>
+
+      {/* Spikes while working: six long from the mirror, two faint from the
+          struts. They scale in from just below full size, never from nothing. */}
+      <g
+        aria-hidden
+        className={clsx(
+          "pointer-events-none origin-center transition-[opacity,transform] duration-200 ease-out [transform-box:fill-box]",
+          state === "running" ? "scale-100 animate-twinkle opacity-100" : "scale-90 opacity-0",
+        )}
+        stroke="currentColor"
+        strokeLinecap="round"
+      >
+        {[90, 150, 210].map((a) => (
+          <line key={a} x1={-17} x2={17} y1={0} y2={0} strokeWidth={0.9} strokeOpacity={0.85} transform={`rotate(${a})`} />
+        ))}
+        <line x1={-9} x2={9} y1={0} y2={0} strokeWidth={0.6} strokeOpacity={0.5} />
+      </g>
+
+      {/* Companions: a block that ran several times carries one point per
+          call (up to six), so "once" and "nine times" differ at a glance. */}
+      {count > 1 &&
+        Array.from({ length: Math.min(count, 6) }, (_, i) => {
+          const a = (i / Math.min(count, 6)) * Math.PI * 2 - Math.PI / 2;
+          return <circle key={i} cx={Math.cos(a) * 11} cy={Math.sin(a) * 11} r={1.3} fill="currentColor" opacity={0.7} />;
+        })}
+
+      <circle
+        r={r}
+        className="transition-[r] duration-500 ease-out"
+        fill={state === "idle" || state === "skipped" ? "rgb(var(--void))" : "currentColor"}
+        stroke="currentColor"
+        strokeOpacity={state === "idle" ? 0.45 : state === "skipped" ? 0.3 : 1}
+        strokeDasharray={state === "skipped" ? "2 2" : undefined}
+        strokeWidth={1}
+      />
+
+      <text
+        y={26}
+        textAnchor="middle"
+        className={clsx(
+          "text-[12px] font-medium transition-colors duration-200",
+          state === "idle" || state === "skipped" ? "fill-muted" : state === "error" ? "fill-danger" : "fill-strong",
+        )}
+      >
         {node.label}
       </text>
-      <text x={12} y={39} className="fill-muted text-[10.5px]">
-        {summary || node.kind}
-      </text>
-      {count > 1 && (
-        <>
-          <circle cx={NODE_W - 16} cy={18} r={9} className="fill-raised stroke-muted/40" />
-          <text
-            x={NODE_W - 16}
-            y={21.5}
-            textAnchor="middle"
-            className="fill-body text-[10px] font-semibold"
-          >
-            {count}
-          </text>
-        </>
-      )}
-      {run && (
-        <text x={NODE_W - 10} y={47} textAnchor="end" className="fill-muted text-[10px]">
-          {run.totalMs >= 1 ? `${Math.round(run.totalMs)} ms` : ""}
+      {readout && (
+        <text y={40} textAnchor="middle" className="fill-muted text-[10.5px] [font-variant-numeric:tabular-nums]">
+          {readout}
+          {count > 1 ? `, ×${count}` : ""}
         </text>
       )}
     </g>
   );
 }
 
-/** A cubic between two blocks, leaving the right edge and entering the left.
- *
- *  Edges that run backwards (rerank returns to the agent; widen returns to
- *  research) bow underneath instead, or they would be drawn straight through
- *  the blocks between them. */
-function edgePath(from: PlacedNode, to: PlacedNode): string {
-  const x1 = from.pos.x + NODE_W;
-  const y1 = from.pos.y + NODE_H / 2;
-  const x2 = to.pos.x;
-  const y2 = to.pos.y + NODE_H / 2;
+const STATE_WORD: Record<NodeState, string> = {
+  idle: "not reached",
+  running: "working",
+  ok: "done",
+  error: "failed",
+  skipped: "skipped",
+};
 
-  if (x2 < x1) {
-    const dip = Math.max(y1, y2) + NODE_H;
-    return `M ${from.pos.x + NODE_W / 2} ${from.pos.y + NODE_H} C ${
-      from.pos.x + NODE_W / 2
-    } ${dip}, ${to.pos.x + NODE_W / 2} ${dip}, ${to.pos.x + NODE_W / 2} ${
-      to.pos.y + NODE_H
-    }`;
+/** A gently bowed filament between two stars. Edges that run backwards (the
+ *  review loop, rerank back to the agent) arc over the top instead, clear of
+ *  the parallel legs and the stars between. */
+function filament(a: { x: number; y: number }, b: { x: number; y: number }): string {
+  if (b.x < a.x - 4) {
+    const lift = Math.min(a.y, b.y) - 165;
+    return `M ${a.x} ${a.y} C ${a.x} ${lift}, ${b.x} ${lift}, ${b.x} ${b.y}`;
   }
-  const mid = (x1 + x2) / 2;
-  return `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`;
+  const mx = (a.x + b.x) / 2;
+  const bow = (b.y - a.y) * 0.15;
+  return `M ${a.x} ${a.y} C ${mx} ${a.y + bow}, ${mx} ${b.y - bow}, ${b.x} ${b.y}`;
 }

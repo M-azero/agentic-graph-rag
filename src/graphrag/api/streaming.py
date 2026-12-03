@@ -1,200 +1,249 @@
-"""Server-Sent Events for streaming answers. The client receives `tool` events
-as the agent picks retrieval strategies, incremental `token` events, then one
-`sources` event, then `done`."""
+"""Server-Sent Events for a live answer: the steps, the words, then the verdict.
+
+The whole run — input guard, relevance gate, the agent (or the review loop),
+citation check, output guard, billing — executes as one task, exactly as the
+non-streaming path does. While it runs, this module relays two things to the
+reader:
+
+* **steps**, from the per-run tracer, so the page can light each stage up as
+  the request passes through it;
+* **drafts**, from the live channel (`graphrag.agent.live`), so the answer is
+  read as it is written.
+
+Then, once the output guard has ruled, one ``final`` event carries the answer
+that actually stands. That is what makes streaming compatible with enforcement:
+the guard still sees the whole answer before anything is *kept*. A blocked
+answer is retracted on the reader's screen and a redacted one is rewritten in
+place; the transcript only ever stores the final text. What streaming gives up
+is that the reader may glimpse a draft the guard later withdraws, which is why
+anything shaped like a credential or an e-mail address is masked before it
+leaves the process (`StreamMasker`) — the guard's own redaction then has the
+last word.
+
+Events, in order:
+
+    step      a pipeline stage started or changed (whole step, not a delta)
+    tool      the agent chose a retrieval tool (name)
+    draft     a new draft starts — `{"kind": "answer" | "revision"}`;
+              whatever text was shown before is superseded
+    token     text appended to the current draft (raw text)
+    replace   the current draft's whole text, when masking had to rewrite
+              something already sent
+    sources   the cited sources (JSON list) — kept for API callers
+    safety    the guard's verdict, when it did anything (JSON)
+    final     the authoritative answer (JSON) — always wins over the drafts
+    error     a scrubbed message, if the run failed
+    done      always last
+"""
 
 from __future__ import annotations
 
-import hashlib
+import asyncio
 import json
-import time
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
 
-from graphrag.agent.review.citations import (
-    available_sources,
-    order_by_citation,
-    source_key,
-    verify_citations,
-)
-from graphrag.api.schemas import Source
+from graphrag.agent.live import LiveChannel, LiveEvent, use_channel
 from graphrag.core.logging import get_logger
-from graphrag.core.redact import safe_detail
-from graphrag.pipelines import QueryService
-from graphrag.usage.meter import TokenMeter
-from graphrag.usage.recorder import record_answer_tokens
+from graphrag.core.redact import redact_secrets, safe_detail
+from graphrag.trace import Tracer, use_tracer
 
 log = get_logger(__name__)
 
+# How long the relay waits for a token before checking the tracer for steps.
+# Steps change on I/O boundaries seconds apart, so this only bounds how late a
+# block lights up; tokens are relayed the moment they arrive regardless.
+_TICK_SECONDS = 0.1
 
-async def sse_message(message: str) -> AsyncIterator[dict]:
-    """A complete SSE response that delivers one plain message and no sources.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
+EMAIL_PLACEHOLDER = "[email]"
 
-    Used by the closed-domain gate: the answer is a fixed refusal, so no model is
-    called — but the client still gets the token/sources/done shape it expects. No
-    `safety` event, because a "not in the knowledge base" refusal is a scope
-    decision, not a safety block."""
-    yield {"event": "token", "data": message}
-    yield {"event": "sources", "data": "[]"}
-    yield {"event": "done", "data": "[DONE]"}
-
-
-async def sse_refusal(message: str) -> AsyncIterator[dict]:
-    """A complete SSE response that only delivers a guardrails refusal.
-
-    Used when the input guard blocks a question before the agent ever runs: the
-    client still gets the same event shape (a `token`, empty `sources`, `done`)
-    plus a leading `safety` event marking why, so no model is called at all."""
-    yield {"event": "safety", "data": json.dumps({"action": "block", "stage": "input"})}
-    yield {"event": "token", "data": message}
-    yield {"event": "sources", "data": "[]"}
-    yield {"event": "done", "data": "[DONE]"}
+# A word still being written is held back until it is complete, so a pattern
+# that spans several tokens is matched whole before any of it is sent.
+_WHITESPACE = re.compile(r"\s")
 
 
-async def sse_answer(
-    service: QueryService,
-    question: str,
-    style: str,
-    thread_id: str,
-    user_id: str | None = None,
-    redis_client=None,
-    model=None,
-    recorder=None,
-    account_id: str | None = None,
-    meter: TokenMeter | None = None,
-    on_complete=None,
-    output_guard=None,
-    shelf: str | None = None,
-    preset: str | None = None,
+def mask_in_flight(text: str) -> str:
+    """What a reader may see of a draft before the guard has ruled.
+
+    Deliberately narrow: only patterns that are unambiguous on sight. Anything
+    subtler (names, phone numbers that look like years, groundedness) is the
+    output guard's call, made on the whole answer.
+    """
+    return redact_secrets(_EMAIL.sub(EMAIL_PLACEHOLDER, text))
+
+
+class StreamMasker:
+    """Turns raw draft tokens into masked `token` / `replace` events.
+
+    Tokens are accumulated and masked as a whole up to the last complete word,
+    and only the new part is sent. If masking ever has to change text that was
+    already sent — a pattern that only became recognisable later — the whole
+    draft goes out once as a `replace`, so the reader never keeps an unmasked
+    fragment.
+    """
+
+    def __init__(self, enabled: bool = True) -> None:
+        self.enabled = enabled
+        self._raw = ""
+        self._sent = ""
+
+    @property
+    def raw(self) -> str:
+        return self._raw
+
+    def reset(self) -> None:
+        self._raw = ""
+        self._sent = ""
+
+    def feed(self, text: str) -> list[dict]:
+        self._raw += text
+        if not self.enabled:
+            self._sent += text
+            return [{"event": "token", "data": text}]
+        last_space = max((m.end() for m in _WHITESPACE.finditer(self._raw)), default=0)
+        if last_space == 0:
+            return []
+        return self._emit(self._raw[:last_space])
+
+    def flush(self) -> list[dict]:
+        if not self.enabled:
+            return []
+        return self._emit(self._raw)
+
+    def _emit(self, upto: str) -> list[dict]:
+        masked = mask_in_flight(upto)
+        if masked.startswith(self._sent):
+            delta = masked[len(self._sent):]
+            self._sent = masked
+            return [{"event": "token", "data": delta}] if delta else []
+        self._sent = masked
+        return [{"event": "replace", "data": masked}]
+
+
+@dataclass
+class LiveFinal:
+    """What the run settled on — the payload of the `final` event."""
+
+    answer: str
+    sources: list[dict] = field(default_factory=list)
+    safety: dict | None = None
+    # ok | revised | flagged | refused | off_topic | blocked | redacted
+    outcome: str = "ok"
+    trace_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "answer": self.answer,
+            "sources": self.sources,
+            "safety": self.safety,
+            "outcome": self.outcome,
+            "trace_id": self.trace_id,
+        }
+
+
+def _relay(event: LiveEvent, masker: StreamMasker) -> list[dict]:
+    if event.kind == "draft":
+        masker.reset()
+        return [{"event": "draft", "data": json.dumps({"kind": event.data})}]
+    if event.kind == "token":
+        return masker.feed(event.data)
+    if event.kind == "end":
+        return masker.flush()
+    if event.kind == "tool":
+        return [{"event": "tool", "data": event.data}]
+    return []
+
+
+def _steps(tracer: Tracer | None) -> list[dict]:
+    if tracer is None:
+        return []
+    return [{"event": "step", "data": json.dumps(s.to_dict())} for s in tracer.drain()]
+
+
+async def sse_live(
+    run: Callable[[], Awaitable[LiveFinal]],
+    *,
+    tracer: Tracer | None = None,
+    mask: bool = True,
+    on_finish: Callable[[LiveFinal | None, BaseException | None], None] | None = None,
 ) -> AsyncIterator[dict]:
-    sources = []
-    labels: list[str] = []
-    started = time.perf_counter()
-    tokens = 0
-    answer_parts: list[str] = []
-    first_token_at: float | None = None
-    # A generator can't return totals, so the meter is read once the stream is
-    # exhausted. It sees the tool-loop turns too, which is most of the prompt
-    # cost and none of the visible output — and the caller passes its own when
-    # the request already spent tokens before reaching here (the closed-domain
-    # probe reranks first), so the two halves land on one bill.
-    meter = meter or TokenMeter()
-    # A fingerprint, not the text. Questions put to a private knowledge base are
-    # the user's content, and logs get shipped, backed up and pasted into
-    # tickets. The hash still correlates repeats and ties a slow run to the
-    # question that caused it, which is what the field was for. The guardrails
-    # service next door already logs verdicts this way.
-    log.info(
-        "stream_started",
-        question_sha=hashlib.sha256(question.encode("utf-8")).hexdigest()[:16],
-        chars=len(question),
-        style=style,
-        preset=preset or "-",
-        shelf=shelf or "-",
-        user=user_id or "-",
-    )
+    """Run `run()` with a live channel (and the tracer, if any) bound, relaying
+    everything it produces, then the final answer.
+
+    `on_finish` is told how the run ended — the caller uses it to persist the
+    trace — and is never allowed to break the stream.
+    """
+    channel = LiveChannel()
+    masker = StreamMasker(enabled=mask)
+
+    # Bound around task creation: asyncio copies the context into the task, so
+    # every layer the run reaches sees the same channel and tracer.
+    with use_tracer(tracer), use_channel(channel):
+        task = asyncio.create_task(run())
+
+    final: LiveFinal | None = None
+    failure: BaseException | None = None
+    aborted = False
     try:
-        async for kind, data, srcs, lbls in service.stream(
-            question, style=style, thread_id=thread_id, user_id=user_id, model=model,
-            meter=meter, shelf=shelf, preset=preset,
-        ):
-            sources, labels = srcs, lbls
-            if kind == "tool":
-                # Lets the UI say "searching the graph…" instead of sitting
-                # silent through the retrieval phase.
-                yield {"event": "tool", "data": data}
-                continue
-            if first_token_at is None:
-                # The gap before this is the agent retrieving and calling tools —
-                # the window where the UI looks hung. Worth seeing separately from
-                # total time, because they have different fixes.
-                first_token_at = time.perf_counter() - started
-                log.info("stream_first_token", seconds=round(first_token_at, 1))
-            tokens += 1
-            answer_parts.append(data)
-            yield {"event": "token", "data": data}
-        # Citation review, deterministic half only. The tokens have already
-        # shipped so nothing here can rewrite the answer, but `sources` has not
-        # been sent yet — and that is the part this can still get right:
-        #
-        #   - a refusal ships no sources, exactly as on the non-streaming path.
-        #     Returning the chunks the model just rejected invites the reader to
-        #     believe the answer came from them.
-        #   - cited sources are marked and sorted first.
-        #
-        # No critic call: it costs ~1.6k tokens and a second of latency to
-        # produce an advisory nobody can act on once the text is on the wire.
-        answer_text = "".join(answer_parts)
-        report = verify_citations(answer_text, available_sources(sources, labels))
-        sources = [] if report.refusal else order_by_citation(sources, report)
-        payload = [
-            Source.from_chunk(c, cited=source_key(c.source) in report.cited).model_dump()
-            for c in sources
-        ]
-        yield {"event": "sources", "data": json.dumps(payload)}
-        if report.fabricated:
-            # Advisory, like the output guard below: the answer cannot be pulled
-            # back, so the client is told rather than protected.
-            log.warning("stream_citations_fabricated", cited=sorted(report.fabricated))
-            yield {
-                "event": "verification",
-                "data": json.dumps(
-                    {"action": "flag", "reasons": sorted(report.fabricated)}
-                ),
-            }
+        while not task.done():
+            event = await channel.get(_TICK_SECONDS)
+            pending = ([event] if event is not None else []) + channel.drain()
+            for item in pending:
+                for out in _relay(item, masker):
+                    yield out
+            for out in _steps(tracer):
+                yield out
 
-        # Output guard (monitor mode on the stream): the tokens have already
-        # reached the client, so a streamed answer can't be rewritten or held
-        # back — instead we surface the verdict as a `safety` event the UI can
-        # act on. The non-streaming path enforces (block/redact) fully.
-        if output_guard is not None:
-            try:
-                verdict = await output_guard("".join(answer_parts), sources)
-            except Exception as exc:  # a safety add-on must never break the answer
-                log.warning("stream_output_guard_failed", error=str(exc) or type(exc).__name__)
-                verdict = None
-            if verdict is not None and (verdict.blocked or verdict.flagged or verdict.modified):
-                yield {
-                    "event": "safety",
-                    "data": json.dumps(
-                        {
-                            "action": verdict.action,
-                            "stage": "output",
-                            "reasons": verdict.reasons,
-                            "modified": verdict.modified,
-                        }
-                    ),
-                }
+        # Whatever landed between the last tick and the task finishing. One
+        # turn of the loop first, so events a worker thread handed over with
+        # `call_soon_threadsafe` have been delivered.
+        await asyncio.sleep(0)
+        for item in channel.drain():
+            for out in _relay(item, masker):
+                yield out
+        for out in _steps(tracer):
+            yield out
 
-        # Chunks counted here are a real per-token signal, so they beat the
-        # meter's estimate for output; a streamed call usually reports no usage
-        # block at all. Input has no such signal and comes from the meter.
-        metered_in, metered_out = meter.totals
-        await record_answer_tokens(
-            recorder, redis_client,
-            tenant_id=user_id, account_id=account_id,
-            tokens=max(tokens, metered_out), input_tokens=metered_in,
-            meta={"style": style, "preset": preset, "stream": True},
-        )
-        if on_complete is not None:
-            # After `sources`, so a slow write cannot delay the visible answer.
-            await on_complete("".join(answer_parts), sources)
-
-        log.info(
-            "stream_done",
-            tokens=tokens,
-            sources=len(payload),
-            first_token_s=round(first_token_at or 0, 1),
-            total_s=round(time.perf_counter() - started, 1),
-        )
-    except Exception as exc:  # surface errors to the client instead of hanging
-        # Plenty of exceptions carry no message (NotImplementedError being the
-        # one that bit us): str() on those is "", so the client got an error
-        # event with an empty body and the UI rendered nothing at all. Always
-        # send something nameable, and log the traceback server-side — an error
-        # nobody can see is indistinguishable from a hang.
-        # Scrubbed before it goes out: this reaches the browser verbatim, and a
-        # provider SDK's message can carry the request URL with the API key in
-        # its query string. The unredacted text stays in the server log.
-        log.exception("stream_failed", error=str(exc), kind=type(exc).__name__)
+        final = await task
+    except (asyncio.CancelledError, GeneratorExit):
+        # The reader went away — the server cancels us at an await, or closes
+        # the generator at a yield. Either way, stop the work rather than let an
+        # abandoned question keep spending.
+        aborted = True
+        task.cancel()
+        raise
+    except Exception as exc:
+        failure = exc
+        # Scrubbed: this reaches the browser verbatim, and a provider SDK's
+        # message can carry the request URL with the key in it. The unredacted
+        # text stays in the server log.
+        log.exception("live_answer_failed", error=str(exc), kind=type(exc).__name__)
+        for out in _steps(tracer):
+            yield out
         yield {"event": "error", "data": safe_detail(exc)}
     finally:
-        yield {"event": "done", "data": "[DONE]"}
+        channel.close()
+        if on_finish is not None and not aborted:
+            try:
+                on_finish(final, failure)
+            except Exception as exc:  # bookkeeping must not break the answer
+                log.warning("live_finish_hook_failed", error=str(exc))
+
+    if final is not None:
+        yield {"event": "sources", "data": json.dumps(final.sources)}
+        if final.safety:
+            yield {"event": "safety", "data": json.dumps(final.safety)}
+        yield {"event": "final", "data": json.dumps(final.to_dict())}
+    yield {"event": "done", "data": "[DONE]"}
+
+
+__all__ = [
+    "EMAIL_PLACEHOLDER",
+    "LiveFinal",
+    "StreamMasker",
+    "mask_in_flight",
+    "sse_live",
+]

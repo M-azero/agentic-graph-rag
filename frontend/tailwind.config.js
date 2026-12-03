@@ -1,14 +1,8 @@
 /** @type {import('tailwindcss').Config} */
 
-// Colors are CSS variables (defined in index.css) rather than literal values,
-// so light and dark are one set of class names with two sets of values —
-// components never branch on theme.
-const withVar = (name) => `rgb(var(--${name}) / <alpha-value>)`;
-// Surfaces are glass: their alpha is the requested one scaled by a per-theme
-// translucency, so `bg-surface` lets the sky through and `bg-surface/50` still
-// means "half of that".
-const glassVar = (name) =>
-  `rgb(var(--${name}) / calc(<alpha-value> * var(--${name}-alpha, 1)))`;
+// Colours are CSS variables (index.css) so the two exposures — the dark
+// "exposure" and the light glass-plate negative — are one set of class names.
+const v = (name) => `rgb(var(--${name}) / <alpha-value>)`;
 
 export default {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
@@ -16,64 +10,85 @@ export default {
   theme: {
     extend: {
       colors: {
-        canvas: withVar("canvas"),
-        surface: glassVar("surface"),
-        raised: glassVar("raised"),
-        border: glassVar("border"),
-        strong: withVar("text-strong"),
-        body: withVar("text-body"),
-        muted: withVar("text-muted"),
-        accent: {
-          DEFAULT: withVar("accent"),
-          soft: withVar("accent-soft"),
-          text: withVar("accent-text"),
-        },
-        positive: withVar("positive"),
-        caution: withVar("caution"),
-        danger: withVar("danger"),
+        void: v("void"),
+        plate: { DEFAULT: v("plate"), 2: v("plate-2") },
+        line: v("line"),
+        strong: v("ink-strong"),
+        body: v("ink-body"),
+        muted: v("ink-muted"),
+        // The brightest object in the frame: primary actions and focus.
+        star: { DEFAULT: v("star"), ink: v("star-ink") },
+        // Emission channels. Data only: each one always means its retrieval
+        // leg, so a colour on screen is never decoration.
+        oiii: v("oiii"), // vector search — meaning
+        halpha: v("halpha"), // graph search — relationships
+        sii: v("sii"), // keyword search — exact terms
+        positive: v("positive"),
+        caution: v("caution"),
+        danger: v("danger"),
       },
       fontFamily: {
-        sans: ["Onest Variable", "Onest", "system-ui", "sans-serif"],
-        display: ["Syne Variable", "Syne", "Onest Variable", "sans-serif"],
-        mono: ["ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
+        sans: ["Archivo Variable", "Archivo", "system-ui", "sans-serif"],
+        mono: ["ui-monospace", "SFMono-Regular", "Cascadia Code", "Menlo", "monospace"],
       },
-      // A named scale, so components stop reaching for text-[13px] / text-[15px]
-      // literals. Tight steps: at 12/13/14/16 the difference between a label, a
-      // control and body text is legible without any of them shouting.
+      // Twelve-to-sixteen for the working UI, then a display range that only
+      // headings use. Leading tightens as size grows.
       fontSize: {
         "2xs": ["11px", "15px"],
         xs: ["12px", "17px"],
         sm: ["13px", "20px"],
-        base: ["14px", "22px"],
-        lg: ["16px", "24px"],
-        xl: ["20px", "28px"],
-        "2xl": ["26px", "32px"],
+        base: ["15px", "24px"],
+        lg: ["17px", "26px"],
+        xl: ["21px", "28px"],
+        "2xl": ["28px", "33px"],
+        "3xl": ["40px", "44px"],
+        "4xl": ["clamp(44px, 6.4vw, 84px)", "0.98"],
       },
-      borderRadius: { md: "10px", lg: "14px", xl: "20px", "2xl": "26px" },
+      borderRadius: { sm: "6px", md: "9px", lg: "12px", xl: "16px" },
       boxShadow: {
-        // Glass floats on light, not on a grey smudge: a tinted, wide, soft
-        // drop plus a one-pixel sheen along the top edge.
-        card: "inset 0 1px 0 rgb(255 255 255 / var(--sheen)), 0 18px 40px -28px rgb(var(--shade) / 0.55)",
-        pop: "inset 0 1px 0 rgb(255 255 255 / var(--sheen)), 0 24px 60px -20px rgb(var(--shade) / 0.6)",
-        glow: "0 0 0 1px rgb(var(--accent) / 0.35), 0 8px 28px -8px rgb(var(--accent) / 0.55)",
+        // Offset and blurred, tinted from the void: panels sit above the gas,
+        // they do not glow.
+        panel: "0 1px 0 rgb(var(--line) / 0.06) inset, 0 18px 40px -24px rgb(var(--shade) / 0.7)",
+        lift: "0 24px 64px -20px rgb(var(--shade) / 0.85)",
+      },
+      transitionTimingFunction: {
+        // Strong ease-out: things arrive fast and settle, like a star reaching
+        // full brightness. Drawer is the iOS sheet curve, for panels that slide.
+        out: "cubic-bezier(0.23, 1, 0.32, 1)",
+        "in-out": "cubic-bezier(0.77, 0, 0.175, 1)",
+        drawer: "cubic-bezier(0.32, 0.72, 0, 1)",
       },
       keyframes: {
-        drift: {
-          "0%": { transform: "translate3d(-4%, -2%, 0) rotate(-2deg) scale(1)" },
-          "50%": { transform: "translate3d(3%, 2%, 0) rotate(1deg) scale(1.08)" },
-          "100%": { transform: "translate3d(-2%, 4%, 0) rotate(3deg) scale(1.02)" },
+        develop: {
+          from: { opacity: "0.25", filter: "blur(3px)" },
+          to: { opacity: "1", filter: "blur(0)" },
         },
-        "fade-in": { from: { opacity: 0 }, to: { opacity: 1 } },
-        "slide-up": {
-          from: { opacity: 0, transform: "translateY(4px)" },
-          to: { opacity: 1, transform: "translateY(0)" },
+        fade: { from: { opacity: "0" } },
+        "slide-in-right": {
+          from: { transform: "translateX(24px)", opacity: "0" },
+          to: { transform: "translateX(0)", opacity: "1" },
         },
-        shimmer: { "100%": { transform: "translateX(100%)" } },
+        "slide-in-up": {
+          from: { transform: "translateY(10px)", opacity: "0" },
+          to: { transform: "translateY(0)", opacity: "1" },
+        },
+        twinkle: {
+          "0%, 100%": { opacity: "1" },
+          "50%": { opacity: "0.45" },
+        },
+        spin: { to: { transform: "rotate(360deg)" } },
+        scan: {
+          from: { transform: "translateX(-100%)" },
+          to: { transform: "translateX(100%)" },
+        },
       },
       animation: {
-        "fade-in": "fade-in 150ms ease-out",
-        "slide-up": "slide-up 200ms ease-out",
-        shimmer: "shimmer 1.6s infinite",
+        develop: "develop 420ms cubic-bezier(0.23, 1, 0.32, 1) both",
+        "slide-in-right": "slide-in-right 320ms cubic-bezier(0.32, 0.72, 0, 1) both",
+        "slide-out-right": "slide-out-right 200ms cubic-bezier(0.23, 1, 0.32, 1) both",
+        "slide-in-up": "slide-in-up 240ms cubic-bezier(0.23, 1, 0.32, 1) both",
+        twinkle: "twinkle 1.6s ease-in-out infinite",
+        scan: "scan 1.8s cubic-bezier(0.45, 0, 0.55, 1) infinite",
       },
     },
   },

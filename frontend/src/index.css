@@ -1,76 +1,67 @@
-@import "@fontsource-variable/onest";
-@import "@fontsource-variable/syne";
+@import "@fontsource-variable/archivo/wdth.css";
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* Aurora over a knowledge graph. Two palettes, one set of names; channels
-   (not hex) so Tailwind's <alpha-value> works.
+/* Narrowband. Two exposures of one nebula, as RGB channels so Tailwind's
+   <alpha-value> works.
 
-   The colours are the real ones: oxygen green (557.7 nm) is the accent, and
-   nitrogen violet only ever appears in the sky itself, never on a control —
-   so anything green is something you can act on. Surfaces are glass: their
-   `-alpha` is how much sky shows through, and the sky is the one bold thing
-   on the page. Everything sitting on it stays quiet.
+   Dark ("exposure") is the processed image: deep space under emission gas.
+   Light ("plate") is the glass-plate negative astronomers worked from — clear
+   emulsion with the sky printed dark — so stars and primary actions invert to
+   ink, which is the one place a light theme here earns its own character.
 
-   These values are duplicated in admin/src/index.css. The two apps are
-   independent builds that must look like one product, so if you change a
-   channel here, change it there. */
+   The three emission lines are data, never decoration:
+     OIII  (501 nm, teal)   — the vector leg: meaning
+     H-alpha (656 nm, amber) — the graph leg: relationships
+     SII   (672 nm, rose)    — the keyword leg: exact terms
+   Fusion composites them into starlight, which is why the brightest thing on
+   screen (primary actions, focus, the fused result) is `--star`.
+
+   These differ from admin/src/index.css on purpose for now: the admin console
+   is a separate app and was not part of this redesign. */
 @layer base {
   :root {
-    --canvas: 238 243 246;
-    --surface: 255 255 255;
-    --surface-alpha: 0.62;
-    --raised: 214 226 234;
-    --raised-alpha: 0.55;
-    --border: 12 27 42;
-    --border-alpha: 0.11;
-    --text-strong: 12 27 42;
-    --text-body: 46 64 84;
-    --text-muted: 98 116 136;
-    --accent: 11 122 99;
-    --accent-soft: 208 238 226;
-    --accent-text: 255 255 255;
-    --positive: 21 128 84;
-    --caution: 168 104 8;
-    --danger: 196 50 62;
-    --aurora-a: 120 226 188;
-    --aurora-b: 140 196 244;
-    --aurora-c: 196 176 255;
-    --aurora-strength: 0.75;
-    --sheen: 0.7;
-    --shade: 40 70 100;
-    --stars: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='600' height='420' viewBox='0 0 600 420'><g stroke='%230c1b2a' stroke-opacity='0.35' stroke-width='0.8' fill='none'><line x1='40' y1='70' x2='170' y2='34'/><line x1='170' y1='34' x2='262' y2='142'/><line x1='262' y1='142' x2='118' y2='210'/><line x1='40' y1='70' x2='118' y2='210'/><line x1='262' y1='142' x2='360' y2='64'/><line x1='360' y1='64' x2='476' y2='158'/><line x1='476' y1='158' x2='424' y2='300'/><line x1='424' y1='300' x2='252' y2='336'/><line x1='252' y1='336' x2='118' y2='210'/><line x1='252' y1='336' x2='84' y2='364'/><line x1='360' y1='64' x2='528' y2='40'/><line x1='476' y1='158' x2='560' y2='262'/><line x1='424' y1='300' x2='560' y2='262'/><line x1='262' y1='142' x2='252' y2='336'/></g><g fill='%230c1b2a'><circle cx='40' cy='70' r='3'/><circle cx='40' cy='70' r='9' fill-opacity='0.12'/><circle cx='170' cy='34' r='2'/><circle cx='262' cy='142' r='3.5'/><circle cx='262' cy='142' r='10.5' fill-opacity='0.12'/><circle cx='118' cy='210' r='2'/><circle cx='360' cy='64' r='2.5'/><circle cx='476' cy='158' r='3'/><circle cx='476' cy='158' r='9' fill-opacity='0.12'/><circle cx='424' cy='300' r='2'/><circle cx='252' cy='336' r='2.5'/><circle cx='84' cy='364' r='2'/><circle cx='528' cy='40' r='2'/><circle cx='560' cy='262' r='2.5'/></g></svg>");
-    --stars-opacity: 0.35;
+    --void: 236 239 235;
+    --plate: 250 251 249;
+    --plate-2: 230 234 231;
+    --line: 14 26 32;
+    --ink-strong: 10 20 26;
+    --ink-body: 38 52 60;
+    --ink-muted: 88 104 112;
+    --star: 12 22 28;
+    --star-ink: 250 251 249;
+    /* The three lines are also the categorical palette of every chart, so
+       they are stepped to pass the dataviz validator (lightness band, chroma
+       floor, colour-blind separation, 3:1 on the plate) in both themes. */
+    --oiii: 0 143 134;
+    --halpha: 156 89 6;
+    --sii: 165 47 99;
+    --positive: 28 116 62;
+    --caution: 132 96 6;
+    --danger: 190 46 36;
+    --shade: 40 56 60;
     color-scheme: light;
   }
 
   :root.dark {
-    --canvas: 8 18 38;
-    --surface: 18 34 62;
-    --surface-alpha: 0.5;
-    --raised: 60 86 128;
-    --raised-alpha: 0.28;
-    --border: 170 200 240;
-    --border-alpha: 0.12;
-    --text-strong: 236 244 250;
-    --text-body: 192 206 224;
-    --text-muted: 128 148 176;
-    --accent: 110 240 184;
-    --accent-soft: 24 70 70;
-    --accent-text: 5 28 30;
-    --positive: 88 222 156;
-    --caution: 244 192 96;
-    --danger: 255 124 136;
-    --aurora-a: 64 214 160;
-    --aurora-b: 40 150 200;
-    --aurora-c: 124 92 240;
-    --aurora-strength: 0.55;
-    --sheen: 0.08;
-    --shade: 0 4 16;
-    --stars: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='600' height='420' viewBox='0 0 600 420'><g stroke='%23dff7ff' stroke-opacity='0.35' stroke-width='0.8' fill='none'><line x1='40' y1='70' x2='170' y2='34'/><line x1='170' y1='34' x2='262' y2='142'/><line x1='262' y1='142' x2='118' y2='210'/><line x1='40' y1='70' x2='118' y2='210'/><line x1='262' y1='142' x2='360' y2='64'/><line x1='360' y1='64' x2='476' y2='158'/><line x1='476' y1='158' x2='424' y2='300'/><line x1='424' y1='300' x2='252' y2='336'/><line x1='252' y1='336' x2='118' y2='210'/><line x1='252' y1='336' x2='84' y2='364'/><line x1='360' y1='64' x2='528' y2='40'/><line x1='476' y1='158' x2='560' y2='262'/><line x1='424' y1='300' x2='560' y2='262'/><line x1='262' y1='142' x2='252' y2='336'/></g><g fill='%23dff7ff'><circle cx='40' cy='70' r='3'/><circle cx='40' cy='70' r='9' fill-opacity='0.12'/><circle cx='170' cy='34' r='2'/><circle cx='262' cy='142' r='3.5'/><circle cx='262' cy='142' r='10.5' fill-opacity='0.12'/><circle cx='118' cy='210' r='2'/><circle cx='360' cy='64' r='2.5'/><circle cx='476' cy='158' r='3'/><circle cx='476' cy='158' r='9' fill-opacity='0.12'/><circle cx='424' cy='300' r='2'/><circle cx='252' cy='336' r='2.5'/><circle cx='84' cy='364' r='2'/><circle cx='528' cy='40' r='2'/><circle cx='560' cy='262' r='2.5'/></g></svg>");
-    --stars-opacity: 0.55;
+    --void: 5 10 15;
+    --plate: 12 19 26;
+    --plate-2: 20 30 39;
+    --line: 168 196 206;
+    --ink-strong: 236 243 244;
+    --ink-body: 194 208 213;
+    --ink-muted: 132 152 161;
+    --star: 242 247 245;
+    --star-ink: 5 10 15;
+    --oiii: 9 179 166;
+    --halpha: 211 136 36;
+    --sii: 213 99 143;
+    --positive: 140 214 150;
+    --caution: 230 200 110;
+    --danger: 255 112 92;
+    --shade: 0 3 6;
     color-scheme: dark;
   }
 
@@ -81,153 +72,229 @@
   }
 
   html {
-    background: rgb(var(--canvas));
+    background: rgb(var(--void));
   }
 
   body {
-    @apply text-body antialiased;
+    @apply font-sans text-base text-body antialiased;
+    font-feature-settings: "ss01", "tnum" 0;
+    font-optical-sizing: auto;
+    caret-color: rgb(var(--star));
   }
 
-  /* The sky. Two fixed layers behind the app: aurora curtains that drift very
-     slowly, and a constellation of nodes and edges — the graph this product is
-     built on, drawn faintly into the night. It is the only decoration on the
-     page, and the only motion nobody asked for. */
-  body::before,
-  body::after {
-    content: "";
-    position: fixed;
-    pointer-events: none;
-    z-index: 0;
-  }
-  body::before {
-    inset: -25%;
-    opacity: var(--aurora-strength);
-    background:
-      radial-gradient(38% 26% at 22% 18%, rgb(var(--aurora-a) / 0.9), transparent 70%),
-      radial-gradient(30% 40% at 78% 12%, rgb(var(--aurora-b) / 0.7), transparent 70%),
-      radial-gradient(26% 22% at 64% 30%, rgb(var(--aurora-c) / 0.55), transparent 70%),
-      radial-gradient(40% 30% at 30% 92%, rgb(var(--aurora-b) / 0.35), transparent 70%);
-    filter: blur(64px) saturate(130%);
-    animation: drift 48s ease-in-out infinite alternate;
-  }
-  body::after {
-    inset: 0;
-    opacity: var(--stars-opacity);
-    background-image: var(--stars);
-    background-size: 600px 420px;
-    -webkit-mask-image: radial-gradient(120% 90% at 70% 0%, #000 20%, transparent 75%);
-    mask-image: radial-gradient(120% 90% at 70% 0%, #000 20%, transparent 75%);
-  }
-  #root {
-    position: relative;
-    z-index: 1;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    body::before {
-      animation: none;
-    }
-  }
-
-  h1, h2, h3 {
+  h1,
+  h2,
+  h3 {
     text-wrap: balance;
   }
 
-  /* Visible focus for keyboard users, invisible for mouse users. */
+  /* Numbers that update in place (durations, counts, scores) must not jitter. */
+  .tabular,
+  table,
+  [data-tabular] {
+    font-variant-numeric: tabular-nums;
+  }
+
+  a {
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+
   :focus-visible {
-    @apply outline-none ring-2 ring-accent/60 ring-offset-2 ring-offset-canvas;
+    outline: 2px solid rgb(var(--star) / 0.85);
+    outline-offset: 2px;
+    border-radius: 4px;
   }
 
   ::selection {
-    @apply bg-accent/20;
+    background: rgb(var(--oiii) / 0.32);
+    color: rgb(var(--ink-strong));
   }
 
-  /* A scrollbar that recedes; the default light-on-dark one is jarring. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgb(var(--border) / 0.25) transparent;
+    scrollbar-color: rgb(var(--line) / 0.22) transparent;
   }
   ::-webkit-scrollbar {
     width: 10px;
     height: 10px;
   }
   ::-webkit-scrollbar-thumb {
-    @apply rounded-full border-4 border-solid border-transparent bg-clip-padding;
-    background-color: rgb(var(--border) / 0.25);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+    background-color: rgb(var(--line) / 0.22);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(var(--line) / 0.36);
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: rgb(var(--ink-muted));
+    opacity: 1;
+  }
+
+  /* Reduced motion keeps what explains a change (opacity) and drops what
+     moves (slides, blur, twinkle, the travelling scan). */
+  @media (prefers-reduced-motion: reduce) {
+    .animate-develop,
+    .animate-slide-in-right,
+    .animate-slide-in-up {
+      animation-name: fade !important;
+    }
+    .animate-twinkle,
+    .animate-scan,
+    .motion-travel {
+      animation: none !important;
+    }
+  }
 }
 
 @layer components {
-  /* A frosted pane. Its own edge instead of the hairline token, because an edge
-     on glass is light catching it, not a line drawn around it. */
-  .glass {
-    background-color: rgb(var(--surface) / var(--surface-alpha));
-    border: 1px solid rgb(var(--border) / 0.1);
-    -webkit-backdrop-filter: blur(22px) saturate(160%);
-    backdrop-filter: blur(22px) saturate(160%);
-    @apply shadow-card;
+  /* A plate: the working surface laid over the gas. Solid, with a hairline
+     edge and an offset shadow — no glass, no glow. */
+  .plate {
+    background-color: rgb(var(--plate));
+    border: 1px solid rgb(var(--line) / 0.1);
+    @apply rounded-xl shadow-panel;
   }
-  .glass-pop {
-    background-color: rgb(var(--surface) / calc(var(--surface-alpha) + 0.3));
-    border: 1px solid rgb(var(--border) / 0.12);
-    -webkit-backdrop-filter: blur(28px) saturate(170%);
-    backdrop-filter: blur(28px) saturate(170%);
-    @apply shadow-pop;
+
+  /* Headings in the wide cut of Archivo: catalogue-plate lettering, set in
+     sentence case rather than tracked capitals. */
+  .display {
+    font-stretch: 118%;
+    font-weight: 640;
+    letter-spacing: -0.022em;
+    @apply text-strong;
+  }
+  .display-wide {
+    font-stretch: 125%;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    @apply text-strong;
+  }
+
+  /* Draft text is still developing: a touch dimmer until the guard fixes it.
+     The transition is the "fix" — it brightens to full contrast when `final`
+     confirms the text. */
+  .ink-developing {
+    opacity: 0.78;
+    transition: opacity 280ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .ink-fixed {
+    opacity: 1;
+    transition: opacity 280ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 }
 
 @layer components {
-  /* Markdown answers. Tailwind's typography plugin would be another
-     dependency for one surface, so the handful of rules it needs live here. */
+  /* Answers. The typography plugin would be one more dependency for one
+     surface, so the rules it needs live here. */
   .prose-answer {
-    @apply text-base leading-relaxed text-body;
+    @apply text-base leading-[1.65] text-body;
+    max-width: 68ch;
   }
   .prose-answer > * + * {
-    @apply mt-3;
+    @apply mt-3.5;
   }
   .prose-answer h1,
   .prose-answer h2,
   .prose-answer h3 {
-    @apply mt-5 font-semibold text-strong;
+    @apply mt-6 font-semibold text-strong;
+    font-stretch: 110%;
   }
-  /* Three steps, and h3 is smaller than body text rather than equal to it —
-     inside an answer it is a run-in label, and at body size it competes with
-     the paragraph it introduces. */
   .prose-answer h1 { @apply text-lg; }
   .prose-answer h2 { @apply text-base; }
   .prose-answer h3 { @apply text-sm text-muted; }
-  .prose-answer ul { @apply list-disc space-y-1 pl-5; }
-  .prose-answer ol { @apply list-decimal space-y-1 pl-5; }
-  .prose-answer a { @apply text-accent underline underline-offset-2; }
+  .prose-answer ul { @apply list-disc space-y-1.5 pl-5; }
+  .prose-answer ol { @apply list-decimal space-y-1.5 pl-5; }
+  .prose-answer li::marker { color: rgb(var(--ink-muted)); }
+  .prose-answer a { @apply text-strong underline decoration-line; }
+  .prose-answer a:hover { text-decoration-color: rgb(var(--star)); }
   .prose-answer strong { @apply font-semibold text-strong; }
   .prose-answer blockquote {
-    @apply border-l-2 border-border pl-3 text-muted;
+    @apply rounded-md bg-plate-2 px-3.5 py-2.5 text-muted;
   }
   .prose-answer code {
-    @apply rounded bg-raised px-1 py-0.5 font-mono text-sm text-strong;
+    @apply rounded bg-plate-2 px-1 py-0.5 font-mono text-[0.88em] text-strong;
   }
   .prose-answer pre {
-    @apply overflow-x-auto rounded-lg border border-border bg-raised p-3;
+    @apply overflow-x-auto rounded-lg border border-line/10 bg-void p-3.5;
   }
   .prose-answer pre code {
     @apply bg-transparent p-0 text-sm leading-relaxed;
   }
   .prose-answer table {
     @apply block w-full overflow-x-auto border-collapse text-sm;
+    font-variant-numeric: tabular-nums;
   }
   .prose-answer th,
   .prose-answer td {
-    @apply border border-border px-3 py-1.5 text-left align-top;
+    @apply border-b border-line/10 px-3 py-2 text-left align-top;
   }
-  .prose-answer th { @apply bg-raised font-semibold text-strong; }
+  .prose-answer th { @apply font-semibold text-strong; }
 
-  /* Syntax highlighting, themed from the same variables. */
+  /* Code is highlighted in ink weights, not hues: the three emission colours
+     mean their search everywhere, so a teal string would read as "found by
+     meaning". */
   .hljs-comment, .hljs-quote { @apply italic text-muted; }
-  .hljs-keyword, .hljs-selector-tag, .hljs-literal { color: rgb(var(--accent)); }
-  .hljs-string, .hljs-attr { color: rgb(var(--positive)); }
-  .hljs-number, .hljs-built_in { color: rgb(var(--caution)); }
+  .hljs-keyword, .hljs-selector-tag, .hljs-literal { @apply font-semibold text-strong; }
+  .hljs-string, .hljs-attr { @apply text-body; }
+  .hljs-number, .hljs-built_in { @apply text-strong; }
   .hljs-title, .hljs-section { @apply font-semibold text-strong; }
+}
+
+/* Referenced by the reduced-motion rules above; declared here because Tailwind
+   only emits keyframes for animation utilities that are used. */
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A withdrawn draft: dims, blurs, then folds its height away. */
+@keyframes withdraw {
+  0% {
+    grid-template-rows: 1fr;
+    opacity: 0.8;
+    filter: blur(0);
+  }
+  55% {
+    opacity: 0;
+    filter: blur(4px);
+  }
+  100% {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+
+/* Panels leave the way they came in: back out to the right. */
+@keyframes slide-out-right {
+  to {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-slide-out-right {
+    animation-name: fade-out !important;
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Light travelling along a filament toward the block that is working. */
+@keyframes filament {
+  to {
+    stroke-dashoffset: -24;
+  }
 }

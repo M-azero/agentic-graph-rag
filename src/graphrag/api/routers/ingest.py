@@ -10,6 +10,8 @@ ingestion is scoped to the current user."""
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -17,6 +19,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile
 from sqlalchemy import delete, func, select, text
+from sse_starlette.sse import EventSourceResponse
 
 from graphrag.api.deps import (
     AuthUser,
@@ -598,6 +601,68 @@ async def ingest_path(
         request, background, container, store, str(resolved), user.tenant_id,
         max_chunks=limits.max_chunks, shelf=shelf.slug,
     )
+
+
+# How often the event stream re-reads a job. An ingest's stages are seconds
+# long, and each read is two Redis GETs off the loop.
+_EVENTS_TICK_SECONDS = 0.5
+# A stream is not a place to wait forever: the panel reconnects (or falls back
+# to `GET /ingest/{id}`) if a job somehow outlives this.
+_EVENTS_MAX_SECONDS = 30 * 60
+_TERMINAL = frozenset({"done", "partial", "error"})
+
+
+@router.get("/ingest/{job_id}/events")
+async def ingest_events(
+    job_id: str,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+    store: JobStore = Depends(get_job_store),
+):
+    """One of *your* ingests, as it happens.
+
+    Events: `status` whenever the job's status changes, `step` whenever a block
+    of the ingest pipeline starts or settles (whole steps, as the inspector's
+    query stream sends them), then `done`. The steps come from the snapshots
+    `trace.ingest` publishes while the work runs — the work may be in the arq
+    worker, a different process — so this reads them back rather than draining
+    a tracer it could never hold.
+
+    Scoped exactly like `GET /ingest/{job_id}`: someone else's job is unknown.
+    """
+    if store.get(job_id, owner=user.tenant_id) is None:
+        raise HTTPException(status_code=404, detail="Unknown job id")
+    traces = getattr(request.app.state, "trace_store", None)
+
+    def read() -> tuple[dict | None, list[dict]]:
+        job = store.get(job_id, owner=user.tenant_id)
+        record = traces.get(job_id, owner=user.tenant_id) if traces is not None else None
+        return (job.public() if job else None), (record or {}).get("steps", [])
+
+    async def events():
+        last_status: dict | None = None
+        seen: dict[str, str] = {}
+        started = time.monotonic()
+        while True:
+            job, steps = await asyncio.to_thread(read)
+            for s in steps:
+                blob = json.dumps(s, sort_keys=True)
+                if seen.get(s.get("id", "")) != blob:
+                    seen[s.get("id", "")] = blob
+                    yield {"event": "step", "data": blob}
+            if job != last_status:
+                last_status = job
+                yield {"event": "status", "data": json.dumps(job)}
+            if job is None or job.get("status") in _TERMINAL:
+                break
+            if time.monotonic() - started > _EVENTS_MAX_SECONDS:
+                break
+            if await request.is_disconnected():
+                return
+            await asyncio.sleep(_EVENTS_TICK_SECONDS)
+        yield {"event": "done", "data": "[DONE]"}
+
+    return EventSourceResponse(events())
 
 
 @router.get("/ingest/{job_id}", response_model=IngestStatus)

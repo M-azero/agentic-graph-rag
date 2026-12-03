@@ -1,11 +1,11 @@
 """The LangGraph agent. Wires the chat model + tools into a ReAct loop with
-optional Redis-backed multi-turn memory, and exposes a blocking `run`, an async
-`arun`, and a token-streaming `astream_events`."""
+optional Redis-backed multi-turn memory, and exposes a blocking `run` and an
+async `arun` that streams to a live channel when one is bound."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -13,6 +13,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langgraph.prebuilt import create_react_agent
 
+from graphrag.agent.live import ANSWER, LiveChannel, active_channel
 from graphrag.agent.presets import answer_instruction, canonical_preset
 from graphrag.agent.prompts import SYSTEM_PROMPT
 from graphrag.agent.styles import canonical_style
@@ -315,45 +316,63 @@ class AgentSession:
             )
 
     async def arun(self) -> QueryResult:
-        """Async run — the API's non-streaming path."""
+        """Async run — every API path.
+
+        With a live channel bound (see `graphrag.agent.live`) the same run is
+        streamed: answer text goes to the channel as the model writes it, and
+        the result returned is identical to the non-streaming one, so nothing
+        above this — the review loop, citation checks, the output guard — needs
+        to know a reader was watching.
+        """
+        channel = active_channel()
         with self._collecting(), step(
             trace_steps.AGENT_RUN, question=self._question()
         ) as s:
-            return self._traced(
-                s, self._shape(await self._agent.ainvoke(self._input, self._config))
-            )
+            if channel is None:
+                final = await self._agent.ainvoke(self._input, self._config)
+            else:
+                final = await self._astream_into(channel)
+            return self._traced(s, self._shape(final))
 
-    async def astream_events(self) -> AsyncIterator[tuple[str, str]]:
-        """Yield ("tool", name) when the model starts a tool call and
-        ("token", text) for answer text. Text produced *before* a tool call
-        (thinking out loud) is separated from the final answer with a blank
-        line, so streamed and non-streamed outputs read the same."""
-        emitted_text = False
-        boundary_pending = False
-        tools_chosen: list[str] = []
-        with self._collecting(), step(
-            trace_steps.AGENT_RUN, question=self._question()
-        ) as traced:
-            async for msg, _meta in self._agent.astream(
-                self._input, self._config, stream_mode="messages"
-            ):
-                if isinstance(msg, ToolMessage):
-                    if emitted_text:
-                        boundary_pending = True
-                    continue
-                if isinstance(msg, AIMessageChunk):
-                    for tc in msg.tool_call_chunks or []:
-                        if tc.get("name"):
-                            tools_chosen.append(tc["name"])
-                            yield "tool", tc["name"]
-                    text = _text(msg.content)
-                    if text:
-                        if boundary_pending:
-                            yield "token", "\n\n"
-                            boundary_pending = False
-                        emitted_text = True
-                        yield "token", text
-            traced.output(tools=tools_chosen, sources=len(self.sources))
+    async def _astream_into(self, channel: LiveChannel) -> dict:
+        """Run the agent, publishing its answer text, and return the final state.
+
+        Two stream modes at once: `messages` for the tokens, `values` for the
+        state after each step — the last of which is exactly what `ainvoke`
+        would have returned, so `_shape` sees no difference.
+
+        Text the model writes *before* a tool call is thinking out loud, not the
+        answer — `_shape` keeps only the last message. So when a tool result
+        arrives after visible text, the channel starts a fresh draft and the
+        reader's screen matches what will actually be returned.
+        """
+        channel.draft(ANSWER)
+        final: dict | None = None
+        wrote = False
+        async for mode, chunk in self._agent.astream(
+            self._input, self._config, stream_mode=["messages", "values"]
+        ):
+            if mode == "values":
+                final = chunk
+                continue
+            msg, _meta = chunk
+            if isinstance(msg, ToolMessage):
+                if wrote:
+                    channel.draft(ANSWER)
+                    wrote = False
+                continue
+            if isinstance(msg, AIMessageChunk):
+                for tc in msg.tool_call_chunks or []:
+                    if tc.get("name"):
+                        channel.tool(tc["name"])
+                text = _text(msg.content)
+                if text:
+                    wrote = True
+                    channel.token(text)
+        channel.end()
+        if final is None:  # an empty graph run; ainvoke would have failed too
+            raise RuntimeError("agent produced no state")
+        return final
 
 
 class AgentRunner:
