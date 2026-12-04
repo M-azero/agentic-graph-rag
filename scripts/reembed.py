@@ -52,12 +52,20 @@ def reembed_file(path: Path, embedder, space: str, *, force=False, batch=128, lo
         ).fetchone()[0]
         if not has_chunks:
             return "empty"
-        if read_space(cur) == space and not force:
-            return "current"
         total = cur.execute(f"SELECT count(*) FROM {_TABLE}").fetchone()[0]
         if not total:
+            # An empty table still has a width — the old model's — and the
+            # store refuses to open a table of the wrong width, rows or not.
+            # Stamping it current would leave the shelf unusable and make every
+            # re-run skip it. Nothing to keep, so drop it: the API recreates it
+            # at the new width on first use. Checked before the "current"
+            # shortcut so a file stamped by an older version of this script is
+            # repaired too.
+            cur.execute(f"DROP TABLE {_TABLE}")
             write_space(cur, space)
             return "empty"
+        if read_space(cur) == space and not force:
+            return "current"
 
         # A run interrupted mid-file leaves its staging table behind.
         cur.execute(f"DROP TABLE IF EXISTS {_STAGING}")

@@ -283,6 +283,30 @@ def test_a_failed_reembed_leaves_the_file_as_it_was(tmp_path):
     assert _read(path) == before
 
 
+def _empty_store(tmp_path, dim, space):
+    store = DuckDBVectorStore(tmp_path, "neo4j", "alice", space=space)
+    store.setup(dim)  # the table exists, at this width, with no rows
+    close_all()
+    return store.path
+
+
+@pytest.mark.parametrize("old_space", ["old-model|", "new|"])
+def test_an_empty_file_at_the_old_width_is_left_usable(tmp_path, old_space):
+    # Found on the first production run: a shelf with no chunks kept its
+    # FLOAT[1024] table, got stamped current, and the API then refused it.
+    # "new|" is a file an earlier version of the script already stamped.
+    mod = _reembed_module()
+    path = _empty_store(tmp_path, dim=4, space=old_space)
+
+    assert mod.reembed_file(path, _Embedder(dim=6), "new|", log=lambda *_: None) == "empty"
+
+    store = DuckDBVectorStore(tmp_path, "neo4j", "alice", space="new|")
+    store.setup(6)  # raised StorageError before the fix
+    close_all()
+    assert _read(store.path)[0] == "FLOAT[6]"
+    assert _read(store.path)[2] == "new|"
+
+
 def test_a_run_interrupted_mid_file_is_picked_up_cleanly(tmp_path):
     mod = _reembed_module()
     path, _ = _store_with(tmp_path, 3)
