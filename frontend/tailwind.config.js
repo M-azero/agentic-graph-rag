@@ -68,9 +68,23 @@ export default {
           from: { transform: "translateX(24px)", opacity: "0" },
           to: { transform: "translateX(0)", opacity: "1" },
         },
+        "slide-in-left": {
+          from: { transform: "translateX(-24px)", opacity: "0" },
+          to: { transform: "translateX(0)", opacity: "1" },
+        },
+        "slide-out-left": {
+          to: { transform: "translateX(-24px)", opacity: "0" },
+        },
         "slide-in-up": {
           from: { transform: "translateY(10px)", opacity: "0" },
           to: { transform: "translateY(0)", opacity: "1" },
+        },
+        "sheet-in": {
+          from: { transform: "translateY(24px)", opacity: "0" },
+          to: { transform: "translateY(0)", opacity: "1" },
+        },
+        "sheet-out": {
+          to: { transform: "translateY(24px)", opacity: "0" },
         },
         twinkle: {
           "0%, 100%": { opacity: "1" },
@@ -86,7 +100,11 @@ export default {
         develop: "develop 420ms cubic-bezier(0.23, 1, 0.32, 1) both",
         "slide-in-right": "slide-in-right 320ms cubic-bezier(0.32, 0.72, 0, 1) both",
         "slide-out-right": "slide-out-right 200ms cubic-bezier(0.23, 1, 0.32, 1) both",
+        "slide-in-left": "slide-in-left 320ms cubic-bezier(0.32, 0.72, 0, 1) both",
+        "slide-out-left": "slide-out-left 200ms cubic-bezier(0.23, 1, 0.32, 1) both",
         "slide-in-up": "slide-in-up 240ms cubic-bezier(0.23, 1, 0.32, 1) both",
+        "sheet-in": "sheet-in 320ms cubic-bezier(0.32, 0.72, 0, 1) both",
+        "sheet-out": "sheet-out 200ms cubic-bezier(0.23, 1, 0.32, 1) both",
         twinkle: "twinkle 1.6s ease-in-out infinite",
         scan: "scan 1.8s cubic-bezier(0.45, 0, 0.55, 1) infinite",
       },

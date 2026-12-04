@@ -3,7 +3,7 @@
 
 import clsx from "clsx";
 import { AlertTriangle, Check, Clock, MinusCircle, X } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import type { PipelineNode, TraceStep } from "../../api";
 import { formatMs, nodeChannel, type NodeRun } from "../../lib/pipeline";
@@ -14,9 +14,11 @@ interface Props {
   node: PipelineNode;
   run: NodeRun | undefined;
   onClose: () => void;
+  /** Controls shown under the header, such as opening the star's branch. */
+  children?: ReactNode;
 }
 
-export function StepInspector({ node, run, onClose }: Props) {
+export function StepInspector({ node, run, onClose, children }: Props) {
   // Which call of a repeated block is showing. Reset by keying the component on
   // the node name at the call site.
   const [index, setIndex] = useState(0);
@@ -28,7 +30,7 @@ export function StepInspector({ node, run, onClose }: Props) {
   return (
     <aside
       aria-label={`${node.label}, step detail`}
-      className="plate flex flex-col gap-4 p-5 animate-slide-in-right"
+      className="plate flex flex-col gap-4 p-5 animate-sheet-in sm:animate-slide-in-right"
     >
       <header className="flex items-start gap-3">
         <span className={clsx("mt-2 h-2 w-2 shrink-0 rounded-full", DOT[nodeChannel(node.name)])} aria-hidden />
@@ -48,6 +50,8 @@ export function StepInspector({ node, run, onClose }: Props) {
           <X className="h-4 w-4" />
         </button>
       </header>
+
+      {children}
 
       {steps.length === 0 ? (
         <p className="rounded-md bg-plate-2 p-3 text-sm text-muted">

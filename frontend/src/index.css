@@ -143,7 +143,9 @@
   @media (prefers-reduced-motion: reduce) {
     .animate-develop,
     .animate-slide-in-right,
-    .animate-slide-in-up {
+    .animate-slide-in-left,
+    .animate-slide-in-up,
+    .animate-sheet-in {
       animation-name: fade !important;
     }
     .animate-twinkle,
@@ -282,7 +284,9 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .animate-slide-out-right {
+  .animate-slide-out-right,
+  .animate-slide-out-left,
+  .animate-sheet-out {
     animation-name: fade-out !important;
   }
 }

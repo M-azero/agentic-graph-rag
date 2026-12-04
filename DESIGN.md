@@ -190,13 +190,13 @@ A near-black sky (or its printed negative) with three emission lines and one sta
 
 ## Layout
 
-The app is a fixed shell with a header, a scrolling content area and up to two side panels. Chat keeps a centred reading column with the thread list on the left (a sheet on phones) and the documents panel on the right, which slides in from the right and becomes an overlay below 1024px. The Pipeline page puts the diagram first and adds a 400px inspector column beside it when a stage is selected. Account is a 1024px column: a hero figure beside the limits, then recent runs, then keys and devices, then password.
+The app is a fixed shell with a header, a scrolling content area and up to two side panels. Chat keeps a centred reading column with the thread list on the left (a sheet on phones) and the documents panel on the right, which slides in from the right and becomes an overlay below 1024px. The Pipeline page is a full-bleed sky under the header: the run is a radial star map, and the title, the dock, the zoom controls and the detail plate float over it (see Run Sky). Account is a 1024px column: a hero figure beside the limits, then recent runs, then keys and devices, then password.
 
 The landing page scrolls on the window. Each section is exactly one screen (min-height 100svh), its content centred vertically, inside a 1200px container with 20px (phone) or 32px gutters. Left and right content edges are always equal.
 
 Spacing follows a 4px grid. Plates use 20px padding, rows inside them 8–16px, and sections stack at 16–24px.
 
-On a phone, the run strip names only the stage that is working. The pipeline diagram keeps a minimum drawing width of 1000px and scrolls sideways rather than letting labels collide.
+On a phone, the run strip names only the stage that is working. The run sky stops shrinking at a size where the stages still read, centred on the question; the rest is a drag away. Star names sit above or below their stars, and the detail rises as a sheet over the dock.
 
 ## Elevation & Depth
 
@@ -246,8 +246,12 @@ Gently rounded rectangles for surfaces (16px for plates, 9px for controls, 6px f
 - **Behaviour:** a station ignites (spikes scale from 90% to 100% and twinkle) when its step starts, then settles to a solid point. Readouts appear when it finishes ("top 0.82", "22 hits", "18 fused"). The caption gives the stage count, the time and the tokens, with a link to the inspector.
 
 ### Nebula Diagram (signature)
-- **Form:** the pipeline as a star field. A star's radius follows how long its stage worked, and soft gas in the stage's channel colour sits behind it. Filaments light once their target has run, and a running target gets a travelling dash. Backward edges arc over the top.
+- **Form:** the landing page's picture of the pipeline as a star field. A star's radius follows how long its stage worked, and soft gas in the stage's channel colour sits behind it. Filaments light once their target has run, and a running target gets a travelling dash. Backward edges arc over the top.
 - **Behaviour:** select a star to open its inspector. When fitted to a narrow frame, stars and labels keep their on-screen size and the rows spread apart.
+
+### Run Sky (signature)
+- **Form:** one run as a radial star map. The question is the core, and each ring out from it is one level of the trace: stages, the agent's calls, the searches, then the passages each search returned. Time runs clockwise from twelve o'clock; the gap at the top names the stages' ring. Stars are the same channel colours as everywhere else (OIII vector, H-alpha graph, SII keyword, starlight for joining and judging). Gas sits behind every star that worked, and a dotted thread joins the same passage where two searches in one call both found it.
+- **Behaviour:** pan by dragging, zoom with the wheel, pinch or the controls, and fit with 0. Selecting a star flies the camera to it and opens its detail; a passage's detail lists the other searches that found it. Folding a star pulls its children back into it with a "+N"; opening grows them out again. A live run ignites ring by ring: a working star carries diffraction spikes and its filament a travelling dash. The replay strip under the sky scrubs the same run. Stars and names keep their on-screen size at any zoom, and deeper names appear as you come closer.
 
 ### Developing Text (signature)
 - **Behaviour:** a streamed draft sits at 78% opacity and brightens to 100% over 280ms when the final event confirms it. A rewrite develops in fresh (from 25% opacity and a 3px blur). A withdrawn draft collapses with a blur over 700ms, and nothing withdrawn is saved.
