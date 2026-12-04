@@ -40,6 +40,7 @@ from graphrag.db.models import Message, Thread
 from graphrag.limits import enforce_message_limits
 from graphrag.llm.registry import resolve_model
 from graphrag.pipelines import QueryService
+from graphrag.retrieval.overview import about_the_shelf
 from graphrag.retrieval.reranker import CALIBRATED
 from graphrag.shelves import shelf_by_id, shelf_for_request
 from graphrag.trace import Tracer, step
@@ -58,13 +59,37 @@ _MAX_DOC_CHARS = 4000
 _REFUSAL = "I can't help with that request."
 
 
-def _context_docs(sources) -> list[dict[str, str]]:
-    """Retrieved chunks in the guard's `context_docs` shape (enables the
-    output-direction groundedness / hallucination check)."""
-    return [
+# Of the eight, how many the graph tools' text may take. They come first: an
+# answer built from community summaries ("what are these files about?") has
+# nothing else to be judged against. Before, only chunks were sent, so the
+# judge called a correct overview "ungrounded" (1.00) and the guard withheld
+# it. The rest stay for chunks, which carry most answers.
+_MAX_GRAPH_DOCS = 3
+
+
+def _context_docs(sources, graph=()) -> list[dict[str, str]]:
+    """What the answer was built from, in the guard's `context_docs` shape
+    (enables the output-direction groundedness / hallucination check): the text
+    the graph tools returned, then the retrieved chunks."""
+    docs: list[dict[str, str]] = []
+    for g in graph:
+        text = g.get("text", "")
+        # A global_search result runs to twice the per-doc cap: split it
+        # rather than cut the communities at the end off.
+        for start in range(0, len(text), _MAX_DOC_CHARS):
+            if len(docs) >= _MAX_GRAPH_DOCS:
+                break
+            docs.append({
+                "id": f"{g.get('source', 'graph')}#{len(docs) + 1}",
+                "text": text[start : start + _MAX_DOC_CHARS],
+                "source": g.get("source", "graph"),
+            })
+    room = _MAX_GUARD_DOCS - len(docs)
+    docs += [
         {"id": c.chunk_id, "text": c.text[:_MAX_DOC_CHARS], "source": c.source}
-        for c in sources[:_MAX_GUARD_DOCS]
+        for c in sources[:room]
     ]
+    return docs
 
 
 def _safety_info(verdict, stage: str) -> SafetyInfo | None:
@@ -146,7 +171,7 @@ def _review_citations(answer: str, result) -> tuple[list, CitationReport]:
 _GATE = Counter(
     "graphrag_relevance_gate_total",
     "Closed-domain gate outcomes",
-    ["outcome"],  # passed | refused | bypassed | empty
+    ["outcome"],  # passed | refused | bypassed | empty | overview
 )
 
 
@@ -327,13 +352,14 @@ async def _guard_input(guard, question: str):
         return verdict
 
 
-async def _guard_output(guard, question: str, answer: str, sources):
+async def _guard_output(guard, question: str, answer: str, sources, graph=()):
     """The output guard, traced. Returns the verdict, or None when off."""
-    with step(trace_steps.GUARD_OUTPUT, answer=answer, docs=len(sources)) as s:
+    docs = _context_docs(sources, graph)
+    with step(trace_steps.GUARD_OUTPUT, answer=answer, docs=len(docs)) as s:
         if not guard.enabled:
             s.skip("safety.enabled is false")
             return None
-        verdict = await guard.check_output(question, answer, docs=_context_docs(sources))
+        verdict = await guard.check_output(question, answer, docs=docs)
         s.output(
             action=verdict.action,
             blocked=verdict.blocked,
@@ -350,6 +376,12 @@ async def _gate(service, question, container, tenant, meter, shelf):
     The step records the score the decision turned on and the threshold it was
     compared against, because "refused as off-topic" is the outcome a reader is
     most likely to dispute.
+
+    A question about the shelf as a whole ("what are these files about?")
+    passes whatever its score: no single passage answers it, so the reranker
+    scores every one near zero, yet it is in scope by definition. It still
+    needs a non-empty probe — an empty shelf has nothing to give an overview
+    of. See `retrieval/overview.py`.
     """
     min_rel = container.settings.retrieval.min_relevance
     with step(trace_steps.GATE_PROBE, question=question, min_relevance=min_rel) as s:
@@ -358,10 +390,13 @@ async def _gate(service, question, container, tenant, meter, shelf):
             return True
         probe = await _probe(service, question, tenant, meter, shelf)
         applies = bool(probe) and _gate_applies(probe)
-        passed = bool(probe) and not (applies and probe[0].score < min_rel)
+        below = applies and probe[0].score < min_rel
+        overview = bool(probe) and below and about_the_shelf(question)
+        passed = bool(probe) and (not below or overview)
         _GATE.labels(
             outcome="empty" if not probe else
             "bypassed" if not applies else
+            "overview" if overview else
             "passed" if passed else "refused"
         ).inc()
         s.output(
@@ -369,6 +404,7 @@ async def _gate(service, question, container, tenant, meter, shelf):
             top_score=round(probe[0].score, 4) if probe else None,
             calibrated=applies,
             passed=passed,
+            overview=overview,
             top=[
                 {"source": c.source, "score": round(c.score, 4)} for c in probe[:5]
             ],
@@ -486,7 +522,7 @@ async def run_question(
     # (swap in the sanitized, PII-clean text). The verdict rides back so the UI
     # can show why.
     safety = None
-    v_out = await _guard_output(guard, question, answer, sources)
+    v_out = await _guard_output(guard, question, answer, sources, result.graph_context)
     if v_out is not None:
         if v_out.blocked:
             answer, sources, tool_calls = (v_out.refusal_message or _REFUSAL), [], []
@@ -641,7 +677,7 @@ async def compare(
     sources, citations = _review_citations(answer, result)
 
     safety = None
-    v_out = await _guard_output(guard, question, answer, sources)
+    v_out = await _guard_output(guard, question, answer, sources, result.graph_context)
     if v_out is not None:
         if v_out.blocked:
             answer, sources, tool_calls = (v_out.refusal_message or _REFUSAL), [], []

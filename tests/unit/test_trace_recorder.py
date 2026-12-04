@@ -177,15 +177,39 @@ def test_drain_replays_a_running_step_then_advances():
     tracer = _tracer()
     with use_tracer(tracer):
         with step(registry.AGENT_RUN):
-            # Mid-run: the step is visible but not settled, so a drain must not
-            # advance past it — the UI needs to see it finish.
+            # Mid-run: the step is visible but not settled. It is sent once;
+            # unchanged, it is not sent again — but the drain must not advance
+            # past it, because the UI needs to see it finish.
             first = tracer.drain()
             assert [s.name for s in first] == [registry.AGENT_RUN]
             assert first[0].status == "running"
-            assert [s.name for s in tracer.drain()] == [registry.AGENT_RUN]
+            assert tracer.drain() == []
         settled = tracer.drain()
         assert settled[0].status == OK
     assert tracer.drain() == []
+
+
+def test_finished_steps_behind_a_running_one_are_sent_once():
+    # The production shape: agent.run runs for the whole answer, and tool calls
+    # finish one after another behind it. Each must be sent once, not on every
+    # tick until agent.run lands.
+    tracer = _tracer()
+    names = []
+
+    def tick():  # what the stream would send now: steps are live objects
+        names.extend((s.name, s.status) for s in tracer.drain())
+
+    with use_tracer(tracer), step(registry.AGENT_RUN):
+        for _ in range(3):
+            with step(registry.TOOL_CALL):
+                pass
+            tick()
+            tick()  # another tick with nothing new
+    tick()
+
+    assert names.count((registry.TOOL_CALL, OK)) == 3
+    assert names.count((registry.AGENT_RUN, "running")) == 1
+    assert names.count((registry.AGENT_RUN, OK)) == 1
 
 
 def test_public_never_echoes_the_owner():

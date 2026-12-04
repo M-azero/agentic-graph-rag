@@ -68,6 +68,7 @@ class ReviewState(TypedDict, total=False):
     tool_calls: list[dict[str, Any]]
     sources: list[RetrievedChunk]
     labels: list[str]
+    graph_context: list[dict[str, str]]
 
     # -- what review concluded
     report: CitationReport
@@ -87,6 +88,7 @@ class ReviewOutcome:
     sources: list[RetrievedChunk] = field(default_factory=list)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     labels: list[str] = field(default_factory=list)
+    graph_context: list[dict[str, str]] = field(default_factory=list)
     outcome: str = OK
     rounds: int = 0
     critic_called: bool = False

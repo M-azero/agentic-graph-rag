@@ -121,6 +121,10 @@ class QueryResult:
     # so citation checking needs them alongside `sources` to tell a graph-backed
     # citation apart from an invented one.
     source_labels: list[str] = field(default_factory=list)
+    # The text behind those labels ({"source", "text"}), for the output
+    # guard's groundedness check: an answer built from community summaries
+    # has nothing else to be judged against.
+    graph_context: list[dict[str, str]] = field(default_factory=list)
     # What this one question cost, prompt side included. Zero when nothing
     # metered the run (the CLI, or a caller that passed no meter) — never a
     # claim that the run was free.

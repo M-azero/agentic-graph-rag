@@ -73,12 +73,16 @@ class SourceSink:
     read every graph-derived citation as fabricated.
     """
 
-    __slots__ = ("_chunks", "_labels", "_lock", "_seen")
+    __slots__ = ("_chunks", "_graph", "_labels", "_lock", "_seen")
 
     def __init__(self) -> None:
         self._chunks: list[RetrievedChunk] = []
         self._seen: set[str] = set()
         self._labels: set[str] = set()
+        # The text behind each label, as the model read it. Citation checks
+        # need only the label; the output guard's groundedness judge needs the
+        # text, or a graph-grounded answer has nothing to be checked against.
+        self._graph: list[dict[str, str]] = []
         # Tools can run concurrently — the model may issue parallel tool calls,
         # and LangGraph runs sync tools on executor threads — so the "have I
         # seen this chunk" check and the append have to happen together.
@@ -91,10 +95,13 @@ class SourceSink:
                     self._seen.add(chunk.chunk_id)
                     self._chunks.append(chunk)
 
-    def note_label(self, label: str) -> None:
-        """Record a non-chunk provenance the model is allowed to cite."""
+    def note_label(self, label: str, text: str = "") -> None:
+        """Record a non-chunk provenance the model is allowed to cite, and the
+        text it carried."""
         with self._lock:
             self._labels.add(label)
+            if text and not any(g["text"] == text for g in self._graph):
+                self._graph.append({"source": label, "text": text})
 
     @property
     def chunks(self) -> list[RetrievedChunk]:
@@ -106,6 +113,12 @@ class SourceSink:
     def labels(self) -> set[str]:
         with self._lock:
             return set(self._labels)
+
+    @property
+    def graph_context(self) -> list[dict[str, str]]:
+        """What the graph tools returned, in call order."""
+        with self._lock:
+            return [dict(g) for g in self._graph]
 
 
 _SINK: ContextVar[SourceSink | None] = ContextVar("graphrag_source_sink", default=None)
@@ -174,11 +187,9 @@ def _graph_data(label: str, text: str) -> str:
     does, and records the label, so an answer grounded in the graph can cite a
     provenance that citation validation will recognise.
     """
-    _note_label(label)
-    return _cap(
-        f"[source: {label}]\n"
-        + wrap_untrusted(label, sanitize_untrusted(text, _MAX_TOOL_OUTPUT_CHARS))
-    )
+    clean = sanitize_untrusted(text, _MAX_TOOL_OUTPUT_CHARS)
+    _note_label(label, clean)
+    return _cap(f"[source: {label}]\n" + wrap_untrusted(label, clean))
 
 
 def _collect(chunks: list[RetrievedChunk]) -> None:
@@ -189,10 +200,10 @@ def _collect(chunks: list[RetrievedChunk]) -> None:
         sink.add(chunks)
 
 
-def _note_label(label: str) -> None:
+def _note_label(label: str, text: str = "") -> None:
     sink = _SINK.get()
     if sink is not None:
-        sink.note_label(label)
+        sink.note_label(label, text)
 
 
 def _chunk_ids() -> list[str]:

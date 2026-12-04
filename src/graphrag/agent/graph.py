@@ -220,6 +220,7 @@ class AgentSession:
         self._sink: SourceSink | None = None
         self._final: list[RetrievedChunk] = []
         self._final_labels: set[str] = set()
+        self._final_graph: list[dict[str, str]] = []
 
     @contextmanager
     def _collecting(self) -> Iterator[None]:
@@ -247,6 +248,7 @@ class AgentSession:
                 # API reads them off the session after the run returns.
                 self._final = sink.chunks
                 self._final_labels = sink.labels
+                self._final_graph = sink.graph_context
                 self._sink = None
 
     @property
@@ -259,6 +261,11 @@ class AgentSession:
     def source_labels(self) -> set[str]:
         """Non-chunk provenances the tools surfaced, same lifetime as `sources`."""
         return self._sink.labels if self._sink is not None else self._final_labels
+
+    @property
+    def graph_context(self) -> list[dict[str, str]]:
+        """The text behind `source_labels`, same lifetime."""
+        return self._sink.graph_context if self._sink is not None else self._final_graph
 
     @property
     def usage(self) -> tuple[int, int]:
@@ -281,6 +288,7 @@ class AgentSession:
         return QueryResult(
             answer=answer, sources=self.sources, tool_calls=tool_calls,
             source_labels=sorted(self.source_labels),
+            graph_context=self.graph_context,
             input_tokens=tokens_in, output_tokens=tokens_out,
         )
 

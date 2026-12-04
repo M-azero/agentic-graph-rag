@@ -155,6 +155,7 @@ class ReviewRunner:
             "tool_calls": (state.get("tool_calls") or []) + result.tool_calls,
             "sources": merged,
             "labels": sorted(sink.labels),
+            "graph_context": sink.graph_context,
             "rounds": rounds + 1,
         }
 
@@ -380,6 +381,7 @@ class ReviewRunner:
             sources=state.get("sources", []),
             tool_calls=state.get("tool_calls", []),
             labels=state.get("labels", []),
+            graph_context=state.get("graph_context", []),
             outcome=state.get("outcome", OK),
             rounds=state.get("rounds", 0),
             critic_called=state.get("verdict") is not None,

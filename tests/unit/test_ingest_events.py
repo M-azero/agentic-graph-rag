@@ -157,3 +157,72 @@ def test_a_running_job_streams_until_it_settles(client):
     statuses = [json.loads(d)["status"] for e, d in events if e == "status"]
     assert statuses[0] == "running" and statuses[-1] == "done"
     assert events[-1][0] == "done"
+
+
+class _FakeRedis:
+    """Just the calls TraceStore makes."""
+
+    def __init__(self):
+        self.kv, self.lists = {}, {}
+
+    def setex(self, key, ttl, value):
+        self.kv[key] = value
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.kv:
+            return None
+        self.kv[key] = value
+        return True
+
+    def get(self, key):
+        return self.kv.get(key)
+
+    def lrange(self, key, start, end):
+        return self.lists.get(key, [])[start : end + 1]
+
+    def pipeline(self):
+        redis = self
+
+        class _Pipe:
+            def lpush(self, key, value):
+                redis.lists.setdefault(key, []).insert(0, value)
+
+            def ltrim(self, key, start, end):
+                redis.lists[key] = redis.lists.get(key, [])[start : end + 1]
+
+            def expire(self, key, ttl):
+                pass
+
+            def execute(self):
+                pass
+
+        return _Pipe()
+
+
+def test_a_running_ingest_is_listed_once_so_the_pipeline_page_can_follow_it():
+    # Before: only finished runs were listed, so the pipeline page could never
+    # open an upload while it was still being read.
+    store = TraceStore(_FakeRedis())
+    for _ in range(3):  # snapshots every few seconds
+        store.save_live({"trace_id": "j", "owner": "alice", "pipeline": "ingest",
+                         "status": "running", "steps": []})
+
+    runs = store.recent("alice")
+    assert [(r["trace_id"], r["status"]) for r in runs] == [("j", "running")]
+
+
+def test_the_finished_row_replaces_the_running_one_in_the_list():
+    store = TraceStore(_FakeRedis())
+    store.save_live({"trace_id": "j", "owner": "alice", "pipeline": "ingest",
+                     "status": "running", "steps": []})
+    store.save({"trace_id": "j", "owner": "alice", "pipeline": "ingest",
+                "status": "ok", "steps": []})
+
+    assert [(r["trace_id"], r["status"]) for r in store.recent("alice")] == [("j", "ok")]
+    assert store.get("j", owner="alice")["status"] == "ok"
+
+
+def test_runs_are_listed_only_for_their_owner():
+    store = TraceStore(_FakeRedis())
+    store.save_live({"trace_id": "j", "owner": "alice", "status": "running", "steps": []})
+    assert store.recent("bob") == []

@@ -170,6 +170,9 @@ class Tracer:
         # Where a consumer has read up to. The SSE endpoint drains from here
         # rather than re-sending the whole list on every tick.
         self._drained = 0
+        # What each step looked like when last drained, so an unchanged one
+        # is not sent again.
+        self._sent: dict[str, tuple] = {}
 
     # -- construction ---------------------------------------------------------
 
@@ -283,24 +286,40 @@ class Tracer:
             return list(self._steps)
 
     def drain(self) -> list[TraceStep]:
-        """Steps added or completed since the last drain, for the live stream.
+        """Steps that are new or have changed since the last drain, for the
+        live stream.
 
-        Returns whole steps rather than deltas: a step is small, and a consumer
-        that re-renders from the latest copy cannot get out of sync with one
-        that missed an update. A step still running is re-sent on the next tick
-        so the UI can show it finishing.
+        Returns whole steps rather than deltas: a consumer that re-renders from
+        the latest copy cannot get out of sync with one that missed an update.
+        A running step is sent when it starts and again when it lands.
+
+        It used to return everything after the first step still running, on
+        every tick. `agent.run` runs for the whole answer and comes early, so
+        each finished tool call and retrieval after it was re-sent on every
+        tick until the answer ended: one question streamed 2,010 step events,
+        795 KB, 98% of the response, with `tool.call` sent 718 times for 12
+        calls. Now an unchanged step is never sent twice.
         """
         with self._lock:
-            fresh = self._steps[self._drained :]
-            # Only advance past steps that are finished; a running one stays in
-            # the window until it lands.
+            window = self._steps[self._drained :]
+            changed = []
+            for step in window:
+                seen = (
+                    step.status, step.ended_ms, step.error,
+                    len(step.input), len(step.output), len(step.meta),
+                )
+                if self._sent.get(step.id) != seen:
+                    self._sent[step.id] = seen
+                    changed.append(step)
+            # Steps before the first one still running are final: stop looking
+            # at them. A running one stays in the window until it lands.
             settled = 0
-            for step in fresh:
+            for step in window:
                 if step.status == RUNNING:
                     break
                 settled += 1
             self._drained += settled
-            return list(fresh)
+            return changed
 
     def finalize(self, status: str = OK, title: str = "", **meta: Any) -> None:
         with self._lock:

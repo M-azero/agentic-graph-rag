@@ -251,6 +251,37 @@ export default function Pipeline() {
     if (runParam) void open(runParam);
   }, [runParam, open]);
 
+  // Arriving while documents are being read: show the one in progress, live,
+  // rather than an empty sky — and when it settles, the next one, since
+  // uploads are read one at a time. Only while nothing else was asked for: a
+  // deep link or a run the reader picked always wins. Seen in production: five
+  // uploads, a visit here, and the only run opened had already finished.
+  const autoRun = useRef<string | null>(null);
+  useEffect(() => {
+    if (runParam || live) return;
+    if (current && current !== autoRun.current) return;
+    const running = runs.find(
+      (r) => r.pipeline === "ingest" && r.status === "running" && r.trace_id !== current,
+    );
+    if (!running) return;
+    autoRun.current = running.trace_id;
+    void open(running.trace_id);
+  }, [runs, runParam, live, current, open]);
+
+  // The next document starts a moment after the last one settles, so while
+  // following uploads keep the run list fresh enough to catch it. Bounded:
+  // a few seconds of looking, not a poll for as long as the page is open.
+  useEffect(() => {
+    if (!autoRun.current || live || current !== autoRun.current) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      if (tries > 5) clearInterval(timer);
+      loadRuns();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [live, current, loadRuns]);
+
   function switchPipeline(next: string) {
     if (next === pipeline || live) return;
     reset();

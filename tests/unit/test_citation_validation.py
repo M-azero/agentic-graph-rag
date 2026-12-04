@@ -190,6 +190,9 @@ def test_graph_tools_record_their_label(tool, arg, label, monkeypatch):
         assert f"[source: {label}]" in out
         assert label in sink.labels
         assert label in available_sources(sink.chunks, sink.labels)
+        # ...and the text behind it, for the output guard's groundedness judge.
+        assert [g["source"] for g in sink.graph_context] == [label]
+        assert sink.graph_context[0]["text"]
 
 
 # ── refusal ────────────────────────────────────────────────────────────────

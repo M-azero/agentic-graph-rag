@@ -93,6 +93,11 @@ export function DocumentsPanel({
   const inputRef = useRef<HTMLInputElement>(null);
   // Live streams per job, so closing the panel or switching shelf stops them.
   const streams = useRef(new Map<string, AbortController>());
+  // The jobs as of the last render, for effects that must not re-run on every
+  // job update; and the ingests already re-attached, so each one is once.
+  const jobsRef = useRef<Job[]>([]);
+  jobsRef.current = jobs;
+  const resumed = useRef(new Set<string>());
 
   const refresh = useCallback(async () => {
     try {
@@ -117,11 +122,48 @@ export function DocumentsPanel({
     setError("");
     void refresh();
     const live = streams.current;
+    const seen = resumed.current;
     return () => {
       live.forEach((c) => c.abort());
       live.clear();
+      seen.clear();
     };
   }, [refresh]);
+
+  // Re-attach to ingests still running that this panel holds no job for. The
+  // panel's jobs live in memory, so leaving the page — the pipeline inspector,
+  // say — or reloading drops them while the server keeps reading. Seen in
+  // production: five uploads, a visit to the inspector, and every one came
+  // back as a bare spinner. `job_id` is on the row, and the event stream
+  // replays the steps so far, so the stations pick up where the ingest is.
+  useEffect(() => {
+    const held = new Set(jobsRef.current.map((j) => j.jobId));
+    // An upload whose response has not landed yet has a row but no job id on
+    // its card: the upload flow will follow it, so leave it alone.
+    const arriving = new Set(jobsRef.current.filter((j) => !j.jobId).map((j) => j.name));
+    const pending = files.filter(
+      (f) =>
+        f.status === "uploaded" &&
+        f.job_id &&
+        !held.has(f.job_id) &&
+        !resumed.current.has(f.job_id) &&
+        !arriving.has(f.name),
+    );
+    if (!pending.length) return;
+    const fresh: Job[] = pending.map((f) => ({
+      key: `resume-${f.job_id}`,
+      jobId: f.job_id!,
+      name: f.name,
+      phase: "running",
+      sent: 1,
+      steps: [],
+    }));
+    for (const job of fresh) resumed.current.add(job.jobId!);
+    setJobs((prev) => [...fresh, ...prev]);
+    for (const job of fresh) void follow(job.key, job.jobId!);
+    // follow and setJobs only touch state setters and refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files]);
 
   // A document the server is still ingesting that this browser holds no job
   // for — reopened panel, reloaded page, another device. Bounded, because an

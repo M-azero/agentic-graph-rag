@@ -125,6 +125,7 @@ class QueryService:
             sources=outcome.sources,
             tool_calls=outcome.tool_calls,
             source_labels=outcome.labels,
+            graph_context=outcome.graph_context,
             input_tokens=tokens_in,
             output_tokens=tokens_out,
         )

@@ -90,7 +90,12 @@ def _client(service: _Service, min_relevance: float = 0.5) -> TestClient:
         auth=AuthCfg(enabled=True),
         retrieval=RetrievalCfg(min_relevance=min_relevance),
     )
-    app = create_app(Container(settings, Secrets(GRAPHRAG_ADMIN_KEY="k")))
+    # Port 1 on loopback refuses at once: these tests must never reach a real
+    # Redis. With the dev stack up, the default URL hit its live 6-per-minute
+    # message counter, shared by every test here, so the suite failed or
+    # passed depending on what ran in the previous minute.
+    secrets = Secrets(GRAPHRAG_ADMIN_KEY="k", GRAPHRAG_REDIS_URL="redis://127.0.0.1:1/0")
+    app = create_app(Container(settings, secrets))
     app.state.key_store = _FakeKeyStore()
     app.state.query_service = service
     return TestClient(app, raise_server_exceptions=False)

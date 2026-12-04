@@ -176,6 +176,15 @@ lower it if oblique-but-valid questions get turned away, or set `0` to disable t
 gate. It costs one extra retrieval per question and guards `/query` and `/compare`
 alike.
 
+One kind of question the score cannot judge: a question about the documents
+themselves — "what are these files about?", "summarize my slides". No single
+passage answers it, so every passage scores near zero (0.0001–0.002 with
+Qwen3-Reranker-8B) and a plain threshold refuses the first thing a new user asks.
+When a question names the user's own documents (`retrieval/overview.py`), a low
+score does not refuse it; the agent answers from the community summaries
+(`global_search`), and the output guard's groundedness judge is given those
+summaries to check the answer against. An empty shelf is still refused.
+
 **A strict closed-domain prompt, as the model's own rule.** The agent is told it
 has *no outside knowledge*: it must call a tool before answering, every claim must
 trace to a retrieved chunk it can cite, it may never invent a citation, and when

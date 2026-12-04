@@ -31,7 +31,9 @@ _MEM_MAX = 50
 # A trace carries chunk text; a very large one is not worth the round trip.
 _MAX_BYTES = 512_000
 
-_INDEX_MAX = 25
+# A run can hold two rows (listed while running, then again when finished;
+# `recent` shows the newer), so this is sized for ~25 runs.
+_INDEX_MAX = 40
 
 
 class TraceStore:
@@ -82,9 +84,12 @@ class TraceStore:
     def save_live(self, record: dict) -> None:
         """Store a snapshot of a run that is still going.
 
-        The same key `save` writes, so `get` reads whichever is newest — but no
-        recent-runs entry: a list that gained a row on every snapshot would push
-        real runs off the end. The finished run is indexed by `save`, once.
+        The same key `save` writes, so `get` reads whichever is newest. Listed
+        in the recent runs once, on its first snapshot — not on every one, which
+        would push real runs off the end — so the pipeline page can find a run
+        while it is still going and follow it live; it used to appear only once
+        it had finished, too late to watch. `save` lists it again when it ends,
+        and `recent` shows only the newer row.
         """
         trace_id = record.get("trace_id")
         if not trace_id:
@@ -99,6 +104,13 @@ class TraceStore:
             blob = json.dumps(record)
             if len(blob) <= _MAX_BYTES:
                 self._redis.setex(self._key(trace_id), self._ttl, blob)
+            owner = record.get("owner")
+            # SET NX: one listing per run, even with the API and an ingest
+            # worker both publishing snapshots.
+            if owner and self._redis.set(
+                f"trace:listed:{trace_id}", "1", nx=True, ex=self._ttl
+            ):
+                self._index(owner, record)
 
     def _index(self, owner: str, record: dict) -> None:
         """Keep a short recent-runs list per owner, newest first."""
@@ -141,7 +153,16 @@ class TraceStore:
             with contextlib.suppress(Exception):
                 raw = self._redis.lrange(self._index_key(owner), 0, _INDEX_MAX - 1)
                 if raw:
-                    return [json.loads(r) for r in raw]
+                    # Newest first, so the first row seen for a run is its
+                    # latest state: "running" until the finished row lands.
+                    seen: set[str] = set()
+                    runs = []
+                    for entry in map(json.loads, raw):
+                        if entry.get("trace_id") in seen:
+                            continue
+                        seen.add(entry.get("trace_id"))
+                        runs.append(entry)
+                    return runs
         # In-process fallback: newest last in the OrderedDict, so reverse it.
         return [
             {
