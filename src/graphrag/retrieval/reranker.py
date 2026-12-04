@@ -3,7 +3,11 @@
 Three shapes, because no single backend covers every setup:
   cross_encoder  local Hugging Face model, scores all pairs in one batched pass
   ollama/…       any chat model, scoring pairs one at a time (see LLMReranker)
-  cohere/voyage  hosted rerank endpoints
+  cohere/voyage/deepinfra  hosted rerank endpoints
+
+`deepinfra` is both: its reranker models (Qwen3-Reranker, Nemotron Rerank) go
+to the hosted rerank endpoint, and any other DeepInfra model is a chat model
+driven as a generative reranker. The model name decides — see `_is_rerank_model`.
 """
 
 from __future__ import annotations
@@ -24,6 +28,10 @@ from graphrag.usage.meter import meter_config
 log = get_logger(__name__)
 
 _SCORE_RE = re.compile(r"\d+(?:\.\d+)?")
+# DeepInfra's native inference endpoint — rerank is not on its OpenAI-compatible
+# path. Body: {"queries": [q], "documents": [...]}; reply: {"scores": [...]},
+# one 0-1 relevance probability per document, in input order.
+DEEPINFRA_INFERENCE_URL = "https://api.deepinfra.com/v1/inference/"
 # Chat providers that can be driven as a generative reranker.
 _LLM_PROVIDERS = (
     "ollama", "anthropic", "openai", "gemini", "deepseek", "qwen", "deepinfra",
@@ -200,14 +208,51 @@ class LLMReranker(Reranker):
         ], False)
 
 
+def _is_rerank_model(provider: str, model: str) -> bool:
+    """Whether a DeepInfra model is a hosted reranker rather than a chat model.
+
+    Every reranker DeepInfra lists says so in its name (Qwen/Qwen3-Reranker-8B,
+    nvidia/Nemotron-3.5-Rerank-8B-BF16), and no chat model does.
+    """
+    return provider == "deepinfra" and "rerank" in model.lower()
+
+
 class APIReranker(Reranker):
-    """Cohere / Voyage rerank endpoints."""
+    """Cohere / Voyage / DeepInfra rerank endpoints."""
+
+    # Ceiling on one rerank call. It sits on the answer path, and a hung call
+    # would hold the question for the HTTP client's default instead of failing
+    # over to the next reranker in the chain.
+    _TIMEOUT_S = 20.0
 
     def __init__(self, provider: str, model: str, secrets: Secrets) -> None:
         self._provider = provider
         self._model = model
         self._secrets = secrets
         self._client = None
+
+    def _deepinfra(self, query: str, docs: list[str], top_k: int) -> list[tuple[int, float]]:
+        import httpx
+
+        if not self._secrets.deepinfra_api_key:
+            raise ProviderError("DEEPINFRA_TOKEN is not set")
+        if self._client is None:
+            self._client = httpx.Client(timeout=self._TIMEOUT_S)
+        resp = self._client.post(
+            DEEPINFRA_INFERENCE_URL + self._model,
+            # One query is broadcast across every document.
+            json={"queries": [query], "documents": docs},
+            headers={"Authorization": f"Bearer {self._secrets.deepinfra_api_key}"},
+        )
+        resp.raise_for_status()
+        scores = resp.json().get("scores")
+        if not isinstance(scores, list) or len(scores) != len(docs):
+            # A short list would pair chunks with other chunks' scores.
+            raise ProviderError(
+                f"DeepInfra rerank returned {len(scores or [])} scores for {len(docs)} documents"
+            )
+        order = sorted(enumerate(scores), key=lambda p: p[1], reverse=True)
+        return [(i, float(score)) for i, score in order[:top_k]]
 
     def rerank(self, query, chunks, top_k):
         if not chunks:
@@ -230,6 +275,8 @@ class APIReranker(Reranker):
                 client = voyageai.Client(api_key=self._secrets.voyage_api_key)
                 resp = client.rerank(query, docs, model=self._model, top_k=top_k)
                 order = [(r.index, r.relevance_score) for r in resp.results]
+            elif self._provider == "deepinfra":
+                order = self._deepinfra(query, docs, top_k)
             else:
                 raise ConfigError(f"Unknown rerank provider: {self._provider}")
         except ImportError as exc:  # pragma: no cover
@@ -305,7 +352,7 @@ def describe(reranker: Reranker) -> str:
 def _build_one(provider: str, model: str, cfg: RerankCfg, secrets: Secrets) -> Reranker:
     if provider == "cross_encoder":
         return CrossEncoderReranker(model)
-    if provider in ("cohere", "voyage"):
+    if provider in ("cohere", "voyage") or _is_rerank_model(provider, model):
         return APIReranker(provider, model, secrets)
     if provider in _LLM_PROVIDERS:
         return LLMReranker(cfg.model_copy(update={"provider": provider, "model": model}), secrets)

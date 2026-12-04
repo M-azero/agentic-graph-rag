@@ -63,6 +63,35 @@ def _connect(path: Path, memory_limit_mb: int):
         return conn, _LOCKS[path]
 
 
+# One row per file: which embedding space (see `embeddings.base.embedding_space`)
+# wrote its vectors. Written when the chunks table is created and rewritten by
+# `scripts/reembed.py`; it is how that script tells a stale file from a current
+# one when the width alone can't (two 1024-dim models look identical).
+META_TABLE = "vector_meta"
+SPACE_KEY = "embedding_space"
+
+
+def write_space(cur, space: str) -> None:
+    cur.execute(f"CREATE TABLE IF NOT EXISTS {META_TABLE} (key TEXT PRIMARY KEY, value TEXT)")
+    cur.execute(f"DELETE FROM {META_TABLE} WHERE key = ?", [SPACE_KEY])
+    cur.execute(f"INSERT INTO {META_TABLE} VALUES (?, ?)", [SPACE_KEY, space])
+
+
+def read_space(cur) -> str | None:
+    """The space a file's vectors were written in, or None if it predates the
+    marker."""
+    exists = cur.execute(
+        "SELECT count(*) FROM information_schema.tables WHERE table_name = ?",
+        [META_TABLE],
+    ).fetchone()[0]
+    if not exists:
+        return None
+    row = cur.execute(
+        f"SELECT value FROM {META_TABLE} WHERE key = ?", [SPACE_KEY]
+    ).fetchone()
+    return row[0] if row else None
+
+
 def close_all() -> None:
     """Close every open database file. Used on shutdown and after a tenant purge
     (the file cannot be deleted on Windows while a handle is open)."""
@@ -92,11 +121,13 @@ class DuckDBVectorStore(VectorStore):
         corpus: str,
         similarity: str = "cosine",
         memory_limit_mb: int = 256,
+        space: str | None = None,
     ) -> None:
         safe_corpus = corpus.replace("/", "_").replace("\\", "_")
         self.path = Path(root) / database / f"{safe_corpus}.duckdb"
         self._cosine = similarity != "euclidean"
         self._memory_limit_mb = memory_limit_mb
+        self._space = space
         self._dim: int | None = None
 
     # -- helpers --------------------------------------------------------------
@@ -135,7 +166,8 @@ class DuckDBVectorStore(VectorStore):
                 # than a silent mismatch that only shows up as bad retrieval.
                 raise StorageError(
                     f"Vector store at {self.path} holds {existing}-dim vectors but the "
-                    f"embedder produces {dim}. Delete the file and re-ingest."
+                    f"embedder produces {dim}. The embedding model changed: run "
+                    "scripts/reembed.py with the API stopped."
                 )
             cur.execute(
                 f"""
@@ -149,6 +181,10 @@ class DuckDBVectorStore(VectorStore):
                 """
             )
             cur.execute("CREATE INDEX IF NOT EXISTS chunks_source ON chunks (source)")
+            # Only a file this call created: an older file without a marker may
+            # hold vectors from any model, and stamping it would vouch for them.
+            if existing is None and self._space:
+                write_space(cur, self._space)
             self._dim = dim
 
     def upsert(self, chunks: list[Chunk]) -> None:

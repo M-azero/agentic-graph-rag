@@ -20,10 +20,12 @@ from graphrag.ingestion.loaders.xlsx import XLSXLoader
 from graphrag.ocr.base import OCREngine
 
 
-def build_loaders(ocr: OCREngine | None = None, min_text_chars: int = 100) -> list[Loader]:
+def build_loaders(
+    ocr: OCREngine | None = None, min_text_chars: int = 100, ocr_concurrency: int = 1
+) -> list[Loader]:
     return [
         TextLoader(),
-        PDFLoader(ocr=ocr, min_text_chars=min_text_chars),
+        PDFLoader(ocr=ocr, min_text_chars=min_text_chars, ocr_concurrency=ocr_concurrency),
         DocxLoader(),
         PPTXLoader(),
         HTMLLoader(),
@@ -52,11 +54,16 @@ def _pick(loaders: list[Loader], path: Path) -> Loader | None:
 
 
 def iter_documents(
-    path: str | Path, ocr: OCREngine | None = None, min_text_chars: int = 100
+    path: str | Path,
+    ocr: OCREngine | None = None,
+    min_text_chars: int = 100,
+    ocr_concurrency: int = 1,
 ) -> Iterator[Document]:
     """Yield a Document for every supported file under `path` (file or folder)."""
     root = Path(path)
-    loaders = build_loaders(ocr, min_text_chars=min_text_chars)
+    loaders = build_loaders(
+        ocr, min_text_chars=min_text_chars, ocr_concurrency=ocr_concurrency
+    )
     files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
     matched = False
     for file in files:

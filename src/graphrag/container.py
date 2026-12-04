@@ -231,9 +231,15 @@ class Container:
 
             base = build_api_embedder(cfg, self.secrets)
         if cfg.cache.enabled and self.redis is not None:
+            from graphrag.embeddings.base import embedding_space
             from graphrag.embeddings.cache import CachedEmbedder
 
-            return CachedEmbedder(base, self.redis, cfg.model, cfg.cache.ttl_seconds)
+            # Keyed on the whole vector space, not the model name alone: the
+            # same model with another prefix or width writes other vectors, and
+            # a name-keyed cache would keep serving the old ones.
+            return CachedEmbedder(
+                base, self.redis, embedding_space(cfg), cfg.cache.ttl_seconds
+            )
         return base
 
     def _failover(self) -> dict:

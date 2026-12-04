@@ -363,9 +363,11 @@ by FastAPI, so "write and test a request" needs no extra tool.
 Settings are layered: `configs/default.yaml` → `configs/<profile>.yaml` → `.env`.
 Three ready-made profiles ship with the repo:
 
-- **`production.yaml`** — the deployment: accounts and limits **on**, Gemini for
-  chat (DeepSeek and Qwen selectable), Cohere `embed-v4.0` + `rerank-v4.0-fast`,
-  DuckDB vectors, Postgres for accounts and agent memory. No torch anywhere.
+- **`production.yaml`** — the deployment: accounts and limits **on**, DeepInfra
+  first for every role — DeepSeek-V4-Flash chat and extraction (0731),
+  `Qwen3-Embedding-8B` + `Qwen3-Reranker-8B`, Mistral-Small OCR — with
+  DeepSeek and Cohere as fallbacks, DuckDB vectors, Postgres for accounts and
+  agent memory. No torch anywhere.
 - **`local.yaml`** — everything on your host's Ollama, no keys and no model
   weights downloaded: gemma4 for chat/rerank/extraction, gemma3 for OCR, `bge-m3`
   for embeddings. Auth off. (`local-gemma.yaml` swaps in a larger Gemma 4.)

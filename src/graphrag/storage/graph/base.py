@@ -49,12 +49,21 @@ class GraphStore(abc.ABC):
     @abc.abstractmethod
     def link_chunk_entities(self, chunk_id: str, entity_keys: list[str]) -> None: ...
 
+    def link_chunks_entities(self, links: list[tuple[str, list[str]]]) -> None:
+        """MENTIONS edges for many chunks at once: `(chunk_id, entity_keys)`
+        pairs. Ingest writes a whole document through this. Override it with a
+        batched write — this default is one call per chunk."""
+        for chunk_id, keys in links:
+            self.link_chunk_entities(chunk_id, keys)
+
     @abc.abstractmethod
     def delete_document(self, source: str) -> int:
         """Drop everything ingested from `source` and return the chunks removed.
 
         Entities left mentioned by no chunk are removed too — they only exist as
         evidence from some document, so an orphan is dead weight in retrieval.
+        Ingest calls this for every document, new ones included, so when nothing
+        was removed it should return without touching the rest of the corpus.
         """
 
     @abc.abstractmethod
@@ -94,7 +103,10 @@ class GraphStore(abc.ABC):
     def entity_edges(self, limit: int = 20000) -> list[tuple[str, str]]: ...
 
     @abc.abstractmethod
-    def replace_communities(self, communities: list[dict]) -> None: ...
+    def replace_communities(self, communities: list[dict]) -> None:
+        """Overwrite the corpus's summaries. Rows carry id, summary, entities,
+        size, embedding and signature (the hash of the prompt that wrote it)."""
 
     @abc.abstractmethod
-    def communities(self) -> list[dict]: ...
+    def communities(self) -> list[dict]:
+        """The stored summaries, `signature` included, largest first."""

@@ -34,10 +34,12 @@ def build_vector_store(
 
         return LocalVectorStore(cfg.local_dir, database, corpus, cfg.similarity)
     if cfg.provider == "duckdb":
+        from graphrag.embeddings.base import embedding_space
         from graphrag.storage.vector.duckdb_store import DuckDBVectorStore
 
         return DuckDBVectorStore(
-            cfg.duckdb_dir, database, corpus, cfg.similarity, cfg.memory_limit_mb
+            cfg.duckdb_dir, database, corpus, cfg.similarity, cfg.memory_limit_mb,
+            space=embedding_space(settings.embeddings),
         )
     raise ConfigError(f"Unknown vector provider: {cfg.provider}")
 

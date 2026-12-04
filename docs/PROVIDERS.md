@@ -94,7 +94,12 @@ Rerankers come in three shapes, because Ollama serves no cross-encoder endpoint
 |----------|---------------|---------------------------|
 | `cross_encoder` | local HF model, all pairs in one batched pass | ~0.2s, needs the `local-models` extra + a 2.2 GB model download |
 | `ollama` / `anthropic` / `openai` / `gemini` / `deepseek` / `qwen` / `deepinfra` | a chat model rates each pair 0-10 | ~6s, no download |
-| `cohere` / `voyage` | hosted rerank endpoint | network round-trip, API key |
+| `cohere` / `voyage` / `deepinfra` (a `*Rerank*` model) | hosted rerank endpoint | ~1s, API key |
+
+`deepinfra` is in both rows: a model whose name contains "rerank"
+(`Qwen/Qwen3-Reranker-8B`, `nvidia/Nemotron-3.5-Rerank-8B-BF16`) goes to
+DeepInfra's hosted rerank endpoint and returns calibrated 0-1 scores; any other
+DeepInfra model is driven as a generative reranker.
 
 Generative reranking is pointwise — one call per candidate — so `candidate_k`
 drives its cost directly, and `concurrency` (default 4) hides what it can.

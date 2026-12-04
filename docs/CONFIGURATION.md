@@ -100,6 +100,13 @@ to OCR; OCR only replaces the text if it reads *more*, so a failed render can't
 destroy what the text layer had. `0` restores empty-only behaviour, which
 silently misses any scan bearing a page label.
 
+**`ocr.max_concurrency`** (default `4`) is how many scanned pages of one PDF are
+OCR'd at once. A vision-model call mostly waits on the network, so pages read
+one by one made a long scan cost one full round trip per page. Pages are still
+rendered one at a time (PDFium is not thread-safe) and at most this many page
+images are held in memory. The `tesseract` engine is CPU-bound, so keep this
+near the core count when tesseract is what runs.
+
 ## Graph extraction (`ingestion`)
 
 `extract_graph: false` skips entity/relation extraction entirely — vector-only
@@ -114,7 +121,10 @@ labels, variables, grammar symbols). Small models often can't, and fill the grap
 with entities like `Q0`..`Q16`. If graph expansion looks noisy, that's the knob.
 
 `ingestion.max_concurrency` is how many extraction LLM calls run in parallel per
-document (extraction is the slow part of ingest; the writes stay serial).
+document (extraction is the slow part of ingest), and how many community
+summaries are written at once. The graph writes stay serial, and are batched:
+a document's entities, relations and `MENTIONS` edges go to Neo4j as one write
+each (in slices of 1,000 rows), not three round trips per chunk.
 
 Two post-ingest passes run automatically and can be tuned or disabled:
 
@@ -126,6 +136,9 @@ Two post-ingest passes run automatically and can be tuned or disabled:
   cluster (`max_communities`, `min_size`). Those summaries back the agent's
   `global_search` tool, which answers whole-corpus questions ("what are the main
   themes?") that no single chunk can. Both rebuild at the end of each ingest.
+  A summary is stored with a hash of the prompt that wrote it, and a cluster
+  whose prompt comes out unchanged keeps its summary instead of being
+  re-summarized — so an upload pays only for the clusters it actually changed.
 
 ## Storage & retrieval
 

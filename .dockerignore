@@ -23,6 +23,9 @@ scripts
 # against the deployed config, inside the container, on the real network.
 # Running it from a laptop would test the laptop's view of the world.
 !scripts/preflight.py
+# ...and the re-embed migration, for the same reason: it rewrites the vector
+# files where they live, after an embedding-model change.
+!scripts/reembed.py
 # The web apps' *sources* are needed by Dockerfile.proxy; their installed trees
 # and build output are not — `npm ci` recreates node_modules inside the build,
 # and a host-built dist would be copied over anyway.

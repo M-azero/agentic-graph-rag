@@ -104,3 +104,27 @@ def test_a_dead_provider_is_distinguishable_from_an_empty_chunk():
     result = _extract(RuntimeError("403 PERMISSION_DENIED"))
     assert result.entities == [] and result.relations == []
     assert result.failed is True
+
+
+def test_the_prompt_asks_only_for_what_is_read_back():
+    # Output tokens are the cost of extraction. Relation descriptions are never
+    # read, so the prompt must not pay for them; entity descriptions are.
+    from graphrag.ingestion.extraction.graph_extractor import _SYSTEM
+
+    relations_shape = _SYSTEM.split('"relations": [', 1)[1].split("]", 1)[0]
+    assert "description" not in relations_shape
+    assert '"description": "..."' in _SYSTEM.split('"relations"', 1)[0]
+    assert "at most 12 words" in _SYSTEM
+
+
+def test_relations_without_a_description_are_kept():
+    result = _extract(
+        {
+            "entities": [{"name": "Alan Turing"}, {"name": "Turing Machine"}],
+            "relations": [
+                {"source": "Alan Turing", "target": "Turing Machine", "type": "introduced"},
+            ],
+        }
+    )
+    [rel] = result.relations
+    assert (rel.type, rel.description) == ("INTRODUCED", "")

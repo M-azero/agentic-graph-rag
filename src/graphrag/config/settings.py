@@ -150,6 +150,13 @@ class OCRCfg(BaseModel):
     # as images and sent to OCR. Set 0 to only OCR pages that extract nothing at
     # all (which misses any scan bearing a page label).
     min_text_chars: int = 100
+    # Scanned pages OCR'd at once within one PDF. Each page is one vision-model
+    # call that mostly waits on the network, so running them side by side is
+    # what keeps a 50-page scan from costing 50 round trips end to end. Pages
+    # are still rendered one at a time (PDFium is not thread-safe), and at most
+    # this many rendered images are held in memory. The tesseract fallback is
+    # CPU-bound, so on a small box keep this near the core count.
+    max_concurrency: int = Field(default=4, ge=1)
     vision_llm: VisionLLMCfg = Field(default_factory=VisionLLMCfg)
     tesseract: TesseractCfg = Field(default_factory=TesseractCfg)
 
@@ -248,7 +255,9 @@ class AgentCfg(BaseModel):
 class CommunityCfg(BaseModel):
     # Cluster the entity graph into communities and LLM-summarize each, giving
     # the agent a `global_search` tool for corpus-wide questions that no single
-    # chunk answers. Rebuilt at the end of each ingest.
+    # chunk answers. Recomputed at the end of each ingest, but a cluster whose
+    # summary prompt is unchanged keeps its summary — only new or changed
+    # clusters cost an LLM call.
     enabled: bool = True
     max_communities: int = 12   # summarize at most this many (largest first)
     min_size: int = 3           # ignore components smaller than this
@@ -264,10 +273,10 @@ class EntityResolutionCfg(BaseModel):
 
 class IngestionCfg(BaseModel):
     extract_graph: bool = True
-    # Parallel LLM extraction calls per document (the slow part of ingest).
-    # Writes stay serial — concurrent MERGEs on the same keys just fight for
-    # locks.
-    max_concurrency: int = 4
+    # Parallel LLM calls per document: entity extraction (the slow part of
+    # ingest) and the community summaries at the end. Writes stay serial —
+    # concurrent MERGEs on the same keys just fight for locks.
+    max_concurrency: int = Field(default=4, ge=1)
     # Model used to pull entities/relations out of each chunk. Defaults to the
     # top-level `llm` when unset. Worth splitting out: extraction sees one chunk
     # at a time, so it needs far less context than chat — and on a small GPU the

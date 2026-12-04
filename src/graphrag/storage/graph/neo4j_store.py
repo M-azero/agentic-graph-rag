@@ -19,6 +19,16 @@ from graphrag.storage.graph.base import GraphStore
 # tenant's matches consume the budget and this tenant sees nothing.
 _OVERFETCH = 4
 
+# Rows per write transaction. Ingest hands over a whole document's entities at
+# once; slicing keeps one huge document from building a single transaction big
+# enough to strain a 1 GB heap, at a cost of one round trip per thousand rows.
+_WRITE_BATCH = 1000
+
+
+def _batches(rows: list, size: int = _WRITE_BATCH):
+    for i in range(0, len(rows), size):
+        yield rows[i : i + size]
+
 
 def _meta(raw) -> dict:
     if not raw:
@@ -73,16 +83,20 @@ class Neo4jGraphStore(GraphStore):
             {"key": e.key, "name": e.name, "type": e.type, "description": e.description}
             for e in entities
         ]
-        self._run(
-            """
-            UNWIND $rows AS row
-            MERGE (e:Entity {corpus: $corpus, key: row.key})
-            SET e.name = row.name, e.type = row.type,
-                e.description = CASE WHEN size(row.description) > size(coalesce(e.description,''))
-                                     THEN row.description ELSE e.description END
-            """,
-            rows=rows,
-        )
+        # Rows may repeat a key (the same entity from several chunks); MERGE
+        # inside UNWIND sees the earlier rows' nodes, so they fold into one.
+        for batch in _batches(rows):
+            self._run(
+                """
+                UNWIND $rows AS row
+                MERGE (e:Entity {corpus: $corpus, key: row.key})
+                SET e.name = row.name, e.type = row.type,
+                    e.description = CASE
+                        WHEN size(row.description) > size(coalesce(e.description, ''))
+                        THEN row.description ELSE e.description END
+                """,
+                rows=batch,
+            )
 
     def add_relations(self, relations: list[Relation]) -> None:
         rows = [
@@ -94,35 +108,36 @@ class Neo4jGraphStore(GraphStore):
             }
             for r in relations
         ]
-        try:
-            self._run(
-                # Two MATCHes with a WITH between them, not `MATCH (a), (b)`:
-                # both are index seeks on the unique (corpus, key), but the comma
-                # form reads as a disconnected pattern and Neo4j logs a cartesian
-                # product warning on every batch. Same plan, no noise.
-                """
-                UNWIND $rows AS row
-                MATCH (a:Entity {corpus: $corpus, key: row.s})
-                WITH row, a
-                MATCH (b:Entity {corpus: $corpus, key: row.t})
-                CALL apoc.merge.relationship(a, row.type, {}, {description: row.desc}, b, {})
-                YIELD rel RETURN count(rel)
-                """,
-                rows=rows,
-            )
-        except Exception as exc:  # APOC missing -> generic typed edge fallback
-            self._run(
-                """
-                UNWIND $rows AS row
-                MATCH (a:Entity {corpus: $corpus, key: row.s})
-                WITH row, a
-                MATCH (b:Entity {corpus: $corpus, key: row.t})
-                MERGE (a)-[r:RELATED_TO]->(b)
-                SET r.type = row.type, r.description = row.desc
-                """,
-                rows=rows,
-            )
-            _ = exc
+        for batch in _batches(rows):
+            try:
+                self._run(
+                    # Two MATCHes with a WITH between them, not `MATCH (a), (b)`:
+                    # both are index seeks on the unique (corpus, key), but the
+                    # comma form reads as a disconnected pattern and Neo4j logs a
+                    # cartesian product warning on every batch. Same plan, no noise.
+                    """
+                    UNWIND $rows AS row
+                    MATCH (a:Entity {corpus: $corpus, key: row.s})
+                    WITH row, a
+                    MATCH (b:Entity {corpus: $corpus, key: row.t})
+                    CALL apoc.merge.relationship(a, row.type, {}, {description: row.desc}, b, {})
+                    YIELD rel RETURN count(rel)
+                    """,
+                    rows=batch,
+                )
+            except Exception as exc:  # APOC missing -> generic typed edge fallback
+                self._run(
+                    """
+                    UNWIND $rows AS row
+                    MATCH (a:Entity {corpus: $corpus, key: row.s})
+                    WITH row, a
+                    MATCH (b:Entity {corpus: $corpus, key: row.t})
+                    MERGE (a)-[r:RELATED_TO]->(b)
+                    SET r.type = row.type, r.description = row.desc
+                    """,
+                    rows=batch,
+                )
+                _ = exc
 
     def upsert_chunks(self, chunks: list[Chunk]) -> None:
         """Create/refresh chunk nodes without embeddings — used when vectors
@@ -243,6 +258,26 @@ class Neo4jGraphStore(GraphStore):
             keys=entity_keys,
         )
 
+    def link_chunks_entities(self, links: list[tuple[str, list[str]]]) -> None:
+        """`link_chunk_entities` for a whole document in one query per batch.
+        Batched by MENTIONS edge, not by chunk, since a chunk names many."""
+        rows = [
+            {"chunk_id": chunk_id, "key": key}
+            for chunk_id, keys in links
+            for key in keys
+        ]
+        for batch in _batches(rows):
+            self._run(
+                """
+                UNWIND $rows AS row
+                MATCH (c:Chunk {corpus: $corpus, id: row.chunk_id})
+                WITH row, c
+                MATCH (e:Entity {corpus: $corpus, key: row.key})
+                MERGE (c)-[:MENTIONS]->(e)
+                """,
+                rows=batch,
+            )
+
     def delete_document(self, source: str) -> int:
         rows = self._run(
             """
@@ -253,6 +288,12 @@ class Neo4jGraphStore(GraphStore):
             source=source,
         )
         removed = rows[0]["removed"] if rows else 0
+        # Every ingest calls this (re-ingest is an update), and for a document
+        # the shelf has never seen nothing was deleted, so nothing can have been
+        # orphaned. The sweep below visits every entity in the shelf, which made
+        # each new upload slower than the last; skip it when it has no work.
+        if not removed:
+            return 0
         # Entities are only ever evidence from a chunk; once nothing in *this
         # corpus* mentions them they'd linger in graph expansion as dead weight.
         self._run(
@@ -264,8 +305,7 @@ class Neo4jGraphStore(GraphStore):
         )
         # Community summaries may quote the deleted document; drop them rather
         # than keep serving its content. The next ingest rebuilds them.
-        if removed:
-            self._run("MATCH (co:Community {corpus: $corpus}) DETACH DELETE co")
+        self._run("MATCH (co:Community {corpus: $corpus}) DETACH DELETE co")
         return int(removed)
 
     # -- reads (agent tools) --------------------------------------------------
@@ -477,7 +517,7 @@ class Neo4jGraphStore(GraphStore):
 
     def replace_communities(self, communities: list[dict]) -> None:
         """Overwrite this corpus's community summaries (id, summary, entities,
-        size, embedding)."""
+        size, embedding, signature)."""
         self._run("MATCH (co:Community {corpus: $corpus}) DETACH DELETE co")
         if not communities:
             return
@@ -486,9 +526,10 @@ class Neo4jGraphStore(GraphStore):
             UNWIND $rows AS row
             CREATE (co:Community {corpus: $corpus, id: row.id})
             SET co.summary = row.summary, co.entities = row.entities,
-                co.size = row.size, co.embedding = row.embedding
+                co.size = row.size, co.embedding = row.embedding,
+                co.signature = row.signature
             """,
-            rows=communities,
+            rows=[{"signature": None, **row} for row in communities],
         )
 
     def communities(self) -> list[dict]:
@@ -496,7 +537,8 @@ class Neo4jGraphStore(GraphStore):
             """
             MATCH (co:Community {corpus: $corpus})
             RETURN co.id AS id, co.summary AS summary, co.entities AS entities,
-                   co.size AS size, co.embedding AS embedding
+                   co.size AS size, co.embedding AS embedding,
+                   co.signature AS signature
             ORDER BY co.size DESC
             """
         )

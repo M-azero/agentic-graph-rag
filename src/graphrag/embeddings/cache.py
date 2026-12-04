@@ -6,17 +6,37 @@ because a cache that can fail the operation it was added to speed up is a
 liability. This mattered most on ingest, where an unguarded `mget` turned a
 momentary Redis blip into a failed job for a document the user had already
 uploaded — while every other Redis touchpoint in the codebase degrades quietly.
+
+Vectors are stored as base64 float32, not JSON. A JSON float costs ~20 bytes
+against float32's 4, and at 4096 dimensions that was ~80 KB per entry: a few
+thousand chunks would fill the whole Redis keyspace and, under allkeys-lru,
+start evicting the job-status and rate-limit keys that share it. float32 is no
+loss — the vector store keeps FLOAT columns, and providers return float32.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
-import json
+
+import numpy as np
 
 from graphrag.core.logging import get_logger
 from graphrag.embeddings.base import Embedder
 
 log = get_logger(__name__)
+
+
+def _encode(vec: list[float]) -> str:
+    return base64.b64encode(np.asarray(vec, dtype="<f4").tobytes()).decode("ascii")
+
+
+def _decode(raw: str | bytes) -> list[float]:
+    data = base64.b64decode(raw, validate=True)
+    if not data or len(data) % 4:
+        raise ValueError("not a float32 vector")
+    return np.frombuffer(data, dtype="<f4").astype(float).tolist()
 
 
 class CachedEmbedder(Embedder):
@@ -29,7 +49,9 @@ class CachedEmbedder(Embedder):
 
     def _key(self, text: str) -> str:
         h = hashlib.sha1(f"{self._model}::{text}".encode()).hexdigest()
-        return f"emb:{h}"
+        # `emb2:` since the switch from JSON — old entries are simply never
+        # read again, and expire on their own TTL.
+        return f"emb2:{h}"
 
     def _get_many(self, keys: list[str]) -> list[list[float] | None]:
         """Cached vectors positionally, `None` for a miss — and all misses when
@@ -44,8 +66,8 @@ class CachedEmbedder(Embedder):
         out: list[list[float] | None] = []
         for raw in cached:
             try:
-                out.append(json.loads(raw) if raw else None)
-            except (TypeError, ValueError):
+                out.append(_decode(raw) if raw else None)
+            except (TypeError, ValueError, binascii.Error):
                 out.append(None)  # a corrupt entry is a miss, not a crash
         return out
 
@@ -55,7 +77,7 @@ class CachedEmbedder(Embedder):
         try:
             pipe = self._redis.pipeline()
             for key, vec in pairs:
-                pipe.setex(key, self._ttl, json.dumps(vec))
+                pipe.setex(key, self._ttl, _encode(vec))
             pipe.execute()
         except Exception as exc:
             log.warning("embedding_cache_write_failed", error=str(exc))

@@ -76,6 +76,9 @@ ocr:
   # text layer than this get OCR'd. 0 = only OCR pages that extract nothing,
   # which silently misses any scan bearing a page label.
   min_text_chars: 100
+  max_concurrency: 4          # scanned pages OCR'd at once per PDF (rendering
+                              # stays serial; tesseract is CPU-bound, so keep
+                              # this near the core count if it is the engine)
   vision_llm:
     provider: ollama          # ollama (gemma3) | gemini
     # gemma3:4b, NOT gemma4 — gemma4:e4b advertises `vision` in `ollama show`
@@ -147,7 +150,7 @@ agent:
 ingestion:
   extract_graph: true         # run LLM entity/relation extraction into the KG
                               # false -> vector-only RAG, dramatically faster ingest
-  max_concurrency: 4          # parallel extraction LLM calls per document
+  max_concurrency: 4          # parallel extraction + community-summary LLM calls
   # llm:                      # optional: dedicated extraction model (defaults to `llm`)
   #   provider: ollama        # extraction sees one chunk at a time, so it needs far
   #   model: gemma3:4b        # less context than chat — and on a small GPU, context

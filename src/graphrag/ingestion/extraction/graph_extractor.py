@@ -26,8 +26,10 @@ _SYSTEM = (
     "the text is actually about — and the relationships between them.\n"
     "Respond with ONLY a JSON object of the form:\n"
     '{"entities": [{"name": "...", "type": "...", "description": "..."}], '
-    '"relations": [{"source": "...", "target": "...", "type": "...", "description": "..."}]}\n'
+    '"relations": [{"source": "...", "target": "...", "type": "..."}]}\n'
     "Rules:\n"
+    "- Give each entity a description of one short phrase (at most 12 words) "
+    "saying what it is.\n"
     "- An entity must still mean something to a reader who has not seen this text. "
     "Skip labels that only have meaning inside it: state names (q0, Q1), variable "
     "and placeholder names, step or rule numbers, table cells, tape symbols, and "
@@ -43,6 +45,14 @@ _SYSTEM = (
     "or has no real entities, return empty lists."
 )
 
+# Output tokens are what an extraction call costs, in money and in seconds: the
+# reply is ~3x the chunk it reads, and every token of it is generated serially.
+# So the shape asks only for what is read back. Relations carry no description
+# — nothing (agent tools, community summaries, the API) ever reads one, and
+# they were a quarter of the reply — and entity descriptions are one phrase,
+# which is what get_entity and the full-text index use. Measured 2026-12-04 on
+# DeepSeek-V4-Flash: ~30% less output, ~30% faster, same recall and edges.
+# A model that still sends a relation description is fine; it is kept.
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
 
 # The prompt does most of the work, but small local models still emit notation as

@@ -51,7 +51,8 @@ different store) means writing one adapter, not touching the layers around it.
 4. **Extract.** The LLM reads each chunk and pulls out entities and the typed
    relationships between them. These become nodes and edges in Neo4j, and each
    chunk is linked to the entities it mentions (`Chunk -[:MENTIONS]-> Entity`).
-   Extraction calls run concurrently (`ingestion.max_concurrency`).
+   Extraction calls run concurrently (`ingestion.max_concurrency`); the
+   resulting writes go to Neo4j batched per document, not per chunk.
 5. **Store.** Chunk vectors live on `:Chunk` nodes with a native Neo4j vector
    index (or in the file-backed `local` store); entities and relations form the
    graph. One database holds both, so going from a matched chunk to its entities
@@ -60,7 +61,8 @@ different store) means writing one adapter, not touching the layers around it.
    merges duplicates the per-chunk extractor couldn't ("Acme" / "Acme Robotics"),
    and **community detection** clusters the graph and LLM-summarizes each cluster.
    Those summaries answer whole-corpus questions that no single chunk can, via the
-   agent's `global_search` tool.
+   agent's `global_search` tool. Clusters the new document did not change keep
+   their summaries; only new or changed ones cost an LLM call.
 
 Every node carries a `corpus` tag and every constraint, index, read, and write is
 keyed on it — that (not a shared bare key) is what keeps one tenant's entities and

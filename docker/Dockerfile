@@ -69,6 +69,10 @@ COPY migrations ./migrations
 # something — against the deployed config, from inside the network:
 #   docker compose exec -T api python scripts/preflight.py
 COPY scripts/preflight.py ./scripts/preflight.py
+# Rewrites stored vectors after an embedding-model change. It must run where the
+# vector files are, with the API stopped (DuckDB locks each file to one process):
+#   docker compose stop api && docker compose run --rm api python scripts/reembed.py
+COPY scripts/reembed.py ./scripts/reembed.py
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # Create the non-root user and own the image's paths. `data/` is owned at

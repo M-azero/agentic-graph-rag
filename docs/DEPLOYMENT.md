@@ -50,7 +50,7 @@ service starving the others under load, not reservations. **The API still runs
 a single uvicorn worker** and more cores do not change that — the DuckDB vector
 provider takes an exclusive lock per tenant file, so a second worker process
 would fight the first for it. The extra cores go to ingest fan-out
-(`ingestion.max_concurrency`, now 3) and to keeping Neo4j, Postgres and the
+(`ingestion.max_concurrency`, now 8 — concurrent DeepInfra calls, not CPU) and to keeping Neo4j, Postgres and the
 guard off each other's toes.
 
 Three services are off by default: `ollama` (profile `local`), `worker`
@@ -64,7 +64,7 @@ guardrails overlay and leaves `COMPOSE_PROFILES` unset, so a plain
 `docker compose up -d` brings up exactly the six above. See
 [INTEGRATIONS.md](INTEGRATIONS.md) for what it costs to add it later.
 
-**No torch.** The production profile uses Cohere for embeddings and reranking,
+**No torch.** The production profile uses DeepInfra for embeddings and reranking,
 so the ~3.9 GB of CUDA libraries `sentence-transformers` would pull in are never
 installed. Adding `--build-arg EXTRAS='[extras,local-models]'` puts them back if
 you want in-process models — on a CPU-only box you almost certainly don't.
@@ -76,11 +76,15 @@ profile chains providers per surface, and a call that fails moves to the next:
 
 | Surface | Vendors | Chain |
 | --- | --- | --- |
-| chat, extraction | 3 | `deepseek` → `deepinfra` ×2 → `cohere` |
+| chat | 3 | `deepinfra` → `deepseek` → `deepinfra` → `cohere` |
+| extraction | 3 | `deepinfra` ×2 (V4-Flash-0731, then the preview id) → `deepseek` → `cohere` |
 | OCR | 3 + local | `deepinfra` ×2 → `cohere` → `gemini` → **`tesseract`** (no key) |
-| rerank | 3 | `cohere` → `deepseek` → `deepinfra` |
+| rerank | 3 | `deepinfra` (Qwen3-Reranker-8B) → `cohere` → `deepinfra` → `deepseek` |
 | guard judge | 3 | set in `GUARD_LLM_FALLBACKS` — see below |
-| embeddings | 1 | `cohere` **only — deliberately no fallback** |
+| embeddings | 1 | `deepinfra` (Qwen3-Embedding-8B) **only — deliberately no fallback** |
+
+DeepInfra is first in every chain. Embeddings have no second vendor, so a
+DeepInfra outage stops ingest and search while chat carries on elsewhere.
 
 Two consecutive failures take a provider out of rotation for five minutes; a
 denied key answers in ~200 ms and paying that on every request adds up. It
@@ -140,8 +144,10 @@ itself (logged as `relevance_gate_bypassed`) instead of refusing every question.
 cp .env.example .env
 # Set at minimum:
 #   GRAPHRAG_NEO4J_PASSWORD, GRAPHRAG_POSTGRES_PASSWORD  (before the first up!)
-#   COHERE_API_KEY       (embeddings + rerank — no fallback, so required)
-#   DEEPSEEK_API_KEY     (chat default; add DEEPINFRA_TOKEN for the chain)
+#   DEEPINFRA_TOKEN      (every role's primary; embeddings have no fallback,
+#                         so required)
+#   COHERE_API_KEY       (rerank fallback + the third vendor elsewhere)
+#   DEEPSEEK_API_KEY     (second route to the chat/extraction model)
 #   GUARD_LLM_API_KEY    (the guardrails judge — it has no env_file of its own)
 #   GUARD_LLM_FALLBACKS  (judge failover; without it the guard silently stops
 #                         screening when its one provider goes down)
@@ -583,3 +589,28 @@ The design has room, in roughly this order:
 3. **An ANN index.** The exact cosine scan is milliseconds at the per-user chunk
    ceiling and always exact. Past that, see
    [OPTIMIZATION-NOTES.md](OPTIMIZATION-NOTES.md).
+
+## Changing the embedding model
+
+Every stored vector belongs to the model that wrote it. After changing
+`embeddings.*` (model, `dimensions`, or a prefix), the old vectors cannot be
+compared with new ones: a different width fails loudly, the same width returns
+nonsense quietly. `scripts/reembed.py` rewrites them in place from the chunk
+text already stored — no re-upload, no re-OCR, no extraction calls:
+
+```bash
+docker compose build api                     # the new config is baked in
+docker compose stop api                      # DuckDB: one process per file
+docker compose run --rm api python scripts/reembed.py --dry-run
+docker compose run --rm api python scripts/reembed.py
+docker compose up -d api
+docker compose exec -T api python scripts/preflight.py
+```
+
+Each file is swapped in one transaction once all its new vectors exist, and is
+stamped with the model that wrote it, so the script is safe to interrupt and
+re-run: finished files are skipped. Community summaries in Neo4j are
+re-embedded in the same run. Back up `data/vectors/` first all the same.
+
+The Cohere `embed-v4.0` → DeepInfra `Qwen/Qwen3-Embedding-8B` switch
+(2026-12-04, 1024 → 4096 dims) took 25 s for ten shelves on the dev stack.

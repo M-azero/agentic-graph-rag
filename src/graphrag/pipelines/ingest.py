@@ -136,9 +136,16 @@ class IngestPipeline:
         tenant = c.tenant(user_id, shelf)  # resolves + prepares the namespace
         stats = IngestStats()
         extract = c.settings.ingestion.extract_graph
+        # Taken before anything is deleted: re-ingesting a document drops the
+        # shelf's community summaries, and these are what let the rebuild at
+        # the end skip every cluster this document did not change.
+        prior_communities = self._prior_communities(tenant) if extract else []
 
         documents = iter_documents(
-            path, ocr=c.ocr, min_text_chars=c.settings.ocr.min_text_chars
+            path,
+            ocr=c.ocr,
+            min_text_chars=c.settings.ocr.min_text_chars,
+            ocr_concurrency=c.settings.ocr.max_concurrency,
         )
         for document in _traced_documents(documents):
             if not document.content.strip():
@@ -214,8 +221,19 @@ class IngestPipeline:
             )
 
         if extract and stats.documents:
-            self._enrich(tenant)
+            self._enrich(tenant, prior_communities)
         return stats
+
+    def _prior_communities(self, tenant: Tenant) -> list[dict]:
+        """The shelf's current community summaries, or [] when they are off or
+        unreadable — reuse is an optimisation, never a reason to fail."""
+        if not self._c.settings.ingestion.communities.enabled:
+            return []
+        try:
+            return tenant.graph_store.communities()
+        except Exception as exc:
+            log.warning("community_snapshot_failed", error=str(exc))
+            return []
 
     def _build_graph(self, tenant: Tenant, chunks, stats: IngestStats) -> None:
         # Extraction is one LLM call per chunk — by far the slowest part of
@@ -244,22 +262,32 @@ class IngestPipeline:
                 ][:12],
             )
 
+        # One write per kind for the whole document, not three per chunk: each
+        # call is a Neo4j round trip with its own session, so a 200-chunk
+        # document used to make 600 of them. The order still matters — every
+        # entity exists before a relation or a MENTIONS edge looks it up — and
+        # the rows keep chunk order, so last-write-wins on `name`/`type` lands
+        # exactly as it did when the chunks were written one by one.
         with step(trace_steps.INGEST_GRAPH_WRITE, chunks=len(chunks)) as s:
             written = 0
+            entities, relations, mentions = [], [], []
             for chunk, result in zip(chunks, extracted, strict=True):
                 if result.failed:
                     stats.extraction_failures += 1
                     continue
                 if not result.entities:
                     continue
-                tenant.graph_store.add_entities(result.entities)
-                tenant.graph_store.add_relations(result.relations)
-                tenant.graph_store.link_chunk_entities(
-                    chunk.id, [e.key for e in result.entities]
-                )
+                entities.extend(result.entities)
+                relations.extend(result.relations)
+                mentions.append((chunk.id, [e.key for e in result.entities]))
                 stats.entities += len(result.entities)
                 stats.relations += len(result.relations)
                 written += 1
+            if entities:
+                tenant.graph_store.add_entities(entities)
+                if relations:
+                    tenant.graph_store.add_relations(relations)
+                tenant.graph_store.link_chunks_entities(mentions)
             s.output(
                 chunks_written=written,
                 entities=stats.entities,
@@ -267,7 +295,7 @@ class IngestPipeline:
                 extraction_failures=stats.extraction_failures,
             )
 
-    def _enrich(self, tenant: Tenant) -> None:
+    def _enrich(self, tenant: Tenant, prior_communities: list[dict]) -> None:
         cfg = self._c.settings.ingestion
         with step(
             trace_steps.INGEST_RESOLVE, enabled=cfg.resolve_entities.enabled
@@ -289,8 +317,14 @@ class IngestPipeline:
                 built = build_communities(
                     tenant.graph_store, self._c.embedder, self._c.extractor_llm,
                     cfg.communities,
+                    previous=prior_communities,
+                    workers=cfg.max_concurrency,
                 )
-                s.output(communities=built)
+                s.output(
+                    communities=built.total,
+                    summarized=built.summarized,
+                    reused=built.reused,
+                )
             except Exception as exc:
                 log.warning("community_build_failed", error=str(exc))
                 s.meta(failed=True, error=safe_detail(exc))

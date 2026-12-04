@@ -38,12 +38,19 @@ class LangChainEmbedder(Embedder):
     def __init__(self, backend, cfg: EmbeddingCfg) -> None:
         self._backend = backend
         self.dim = cfg.dimensions or _KNOWN_DIMS.get(cfg.model, 1024)
+        # Instruction-tuned models (Qwen3-Embedding, E5) expect the query to
+        # carry a task instruction and the passage to go in bare. The local
+        # embedders already honoured these; the API ones silently dropped them.
+        self._query_prefix = cfg.query_prefix
+        self._document_prefix = cfg.document_prefix
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if self._document_prefix:
+            texts = [self._document_prefix + t for t in texts]
         return self._backend.embed_documents(texts)
 
     def embed_query(self, text: str) -> list[float]:
-        return self._backend.embed_query(text)
+        return self._backend.embed_query(self._query_prefix + text)
 
 
 def build_api_embedder(cfg: EmbeddingCfg, secrets: Secrets) -> Embedder:
