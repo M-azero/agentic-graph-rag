@@ -91,6 +91,24 @@ def test_request_shaped_errors_do_not_fail_over(message):
     assert classify(RuntimeError(message))[0] is False
 
 
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_an_account_problem_fails_over(status):
+    # 402 = out of credit, e.g. DeepSeek's "Insufficient Balance". It is the
+    # account that is dead, so the next provider gets the request.
+    exc = RuntimeError(f"Error code: {status} - Insufficient Balance")
+    exc.status_code = status
+    assert classify(exc) == (True, "auth")
+
+
+def test_a_dead_link_in_the_middle_of_the_chain_is_skipped():
+    primary = _Stub(error=RuntimeError("503 unavailable"))
+    broke = RuntimeError("Error code: 402 - Insufficient Balance")
+    broke.status_code = 402
+    out_of_credit, alive = _Stub(error=broke), _Stub(reply="third")
+    model = _chain(primary, out_of_credit, alive)
+    assert model.invoke("hi").content == "third"
+
+
 def test_status_code_beats_message_text():
     exc = RuntimeError("something went wrong")
     exc.status_code = 429

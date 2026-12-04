@@ -114,7 +114,13 @@ def classify(exc: BaseException) -> tuple[bool, str]:
     if isinstance(status, int):
         if status == 429:
             return True, _RATE_LIMIT
-        if status in (401, 403):
+        if status in (401, 402, 403):
+            # 402 is an account out of credit ("Insufficient Balance"): the
+            # provider is unusable, not the request. It used to land in the
+            # generic 4xx branch below, so a dead fallback link ended the
+            # request instead of passing it on — seen in production, where
+            # DeepSeek's 402 sat second in the chat chain and turned every
+            # hiccup of the primary into a failed answer.
             return True, _AUTH
         if status >= 500:
             return True, _SERVER
