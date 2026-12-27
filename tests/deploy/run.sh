@@ -34,7 +34,8 @@ shift
 case "$*" in
     "version") ;;
     "ps --status running --services") printf 'api\npostgres\n' ;;
-    "config --services") printf 'api\npostgres\nguardrails\n' ;;
+    "config --services") [ -f "$FAKE/slow_config" ] && sleep 1.5
+        printf 'api\npostgres\nguardrails\n' ;;
     "ps --format {{.State}} {{.Health}}") printf 'running healthy\nrunning \n' ;;
     "ps --format {{.Service}}  {{.Status}}") echo "api  Up 2 minutes (healthy)" ;;
     "exec -T api python -c "*) echo "a log line"; cat "$FAKE/fp_running" ;;
@@ -89,7 +90,7 @@ reset_fakes() {
     echo 0 >"$FAKE/preflight_code"
     echo 0 >"$FAKE/migrate_code"
     echo 0 >"$FAKE/build_code"
-    rm -f "$FAKE/bad_sha" "$FAKE/db_down"
+    rm -f "$FAKE/bad_sha" "$FAKE/db_down" "$FAKE/slow_config"
 }
 echo 1 >"$FAKE/db_rev"   # the server runs A, migrated: a database outlives every scenario
 
@@ -333,5 +334,12 @@ run 1 deploy "$F"
 check "E is checked out again" head_is "$E"
 check "site not touched" not_called "docker compose up -d"
 check "says why" said "could not read the database's schema version"
+
+echo "a docker slower than the health timeout"
+reset_fakes
+touch "$FAKE/slow_config"   # outlasts DEPLOY_HEALTH_TIMEOUT=1
+run 0 deploy "$E"
+check "the containers were looked at" called "compose ps --format {{.State}} {{.Health}}"
+check "recorded E" last_deployed "$E"
 
 echo "ok: $PASSED checks passed"

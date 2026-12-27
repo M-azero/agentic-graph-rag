@@ -108,10 +108,13 @@ fingerprint() {
 }
 
 healthy() {
-    local guard=0 deadline=$((SECONDS + HEALTH_TIMEOUT)) services body states
+    local guard=0 deadline services body states
     services="$(docker compose config --services 2>/dev/null)" || services=""
     has_line guardrails "$services" && guard=1
-    while [ "$SECONDS" -lt "$deadline" ]; do
+    # Look at least once, and start the clock only now: SECONDS counts whole
+    # seconds, so a short timeout could run out before the first look.
+    deadline=$((SECONDS + HEALTH_TIMEOUT))
+    while :; do
         body="$(curl -fsS --max-time 5 "$READY_URL" 2>/dev/null)" || body=""
         # A container with no healthcheck still shows a crash loop as its state.
         states="$(docker compose ps --format '{{.State}} {{.Health}}' 2>/dev/null)" || states="unknown"
@@ -120,9 +123,9 @@ healthy() {
             && ! grep -qE 'restarting|unhealthy|starting|unknown' <<<"$states"; then
             return 0
         fi
+        [ "$SECONDS" -lt "$deadline" ] || return 1
         sleep "$HEALTH_INTERVAL"
     done
-    return 1
 }
 
 # Put the checkout and the images back to what is running, then stop. Images
