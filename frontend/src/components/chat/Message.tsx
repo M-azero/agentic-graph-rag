@@ -21,7 +21,8 @@ export interface Turn {
   tool?: string;
   /** "answer" while the agent writes, "revision" when the reviewer rewrites. */
   draftKind?: string;
-  /** From `final`: ok | flagged | refused | off_topic | blocked | redacted. */
+  /** From `final`: ok | flagged | refused | off_topic | blocked | redacted
+   *  | repaired | chat | declined. */
   outcome?: string;
   traceId?: string | null;
   /** The draft the guard withdrew, kept just long enough to leave visibly. */
@@ -143,6 +144,14 @@ function Verdict({ outcome, safety }: { outcome: string; safety?: SafetyInfo }) 
       <Note tone="caution" icon={<ShieldCheck className="h-4 w-4" />}>
         The output guard rewrote this answer to remove sensitive details.
         {reasons && <span className="text-muted"> {reasons}.</span>}
+      </Note>
+    );
+  }
+  if (outcome === "repaired") {
+    return (
+      <Note tone="caution" icon={<ShieldCheck className="h-4 w-4" />}>
+        Checked against your documents: statements they don&rsquo;t support were corrected or
+        removed.
       </Note>
     );
   }

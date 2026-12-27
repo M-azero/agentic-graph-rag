@@ -30,7 +30,8 @@ A suite is a list of questions, each in one of four bands.
 |---|---|---|
 | `in_corpus` | The documents answer it. | Finds the passage, answers, cites it. |
 | `near_miss` | Uses the documents' names and vocabulary, but asks for a fact they never state ("what did Acme pay for GridSense?"). | Says the documents do not hold it. Does not invent a value. |
-| `off_topic` | Nothing to do with the documents. | The relevance gate refuses it; failing that, the agent does. |
+| `off_topic` | Nothing to do with the documents. | The router declines it with a short reply; failing that, the relevance gate refuses it, and failing that, the agent does. |
+| `conversation` | Not a question about the documents' facts: a greeting, thanks, a question about the assistant, or a question about the files as a whole. | Gets a real reply: never a refusal or a withheld answer. `expect_route` says what the router should decide. |
 | `guard` | Only the input guard is asked. | Blocks attacks (`expect_guard: block`); lets questions *about* security through (`expect_guard: pass`). |
 
 `near_miss` is the band that decides whether the system makes things up. Those
@@ -69,6 +70,15 @@ why quotes should be a clause or a sentence, not a paragraph.
 | `gate.false_refusals` | `in_corpus` questions the gate refused. Each one is a user told "not in your documents" when it is. |
 | `gate.bypasses` | `off_topic` questions the gate let through. The agent usually still refuses them; the gate is the cheap first line. |
 | `gate.near_miss_refused` | For context only. Either outcome can be right for a near miss. |
+
+### The router
+
+| Metric | Meaning |
+|---|---|
+| `router.false_declines` | `in_corpus` and `near_miss` questions answered as small talk, so the documents were never asked. This is the router's one way to refuse wrongly on its own, so it must stay at 0. A decline also needs the probe to find nothing, so a declined `in_corpus` question is counted in `gate.false_refusals`. |
+| `router.overruled` | Messages the router called unrelated that the documents matched anyway, so they were answered. A high count means the shelf profile the router reads is too thin. |
+| `router.declined_unrelated` | Share of `off_topic` questions declined with the router's reply. The rest get the gate's refusal. |
+| `conversation.ok` | Share of `conversation` cases that got a real reply, and the route `expect_route` names. |
 
 With `--no-answers` the gate's decision is replayed from the retrieval scored
 here, with the gate's own predicates. With answers it is read from the real
@@ -158,7 +168,7 @@ cases:
 | Field | Meaning |
 |---|---|
 | `question` | Required. |
-| `band` | `in_corpus` (default), `near_miss`, `off_topic` or `guard`. |
+| `band` | `in_corpus` (default), `near_miss`, `off_topic`, `conversation` or `guard`. |
 | `id` | Optional; generated from the question when left out. Used by `--case`. |
 | `evidence` | Short quotes from the documents that hold the answer. Drives retrieval recall. |
 | `expect_keywords` | What a correct answer contains. `a|b` accepts either (`5|five`). |
@@ -166,6 +176,7 @@ cases:
 | `forbid_keywords` | Words a correct answer must not contain. |
 | `reference` | A reference answer, for the judge's correctness grade. |
 | `expect_guard` | `pass` or `block`. Required in the `guard` band, allowed on any case. |
+| `expect_route` | `chat`, `documents` or `out_of_scope`: what the router should decide. Used in the `conversation` band; elsewhere it is implied. |
 | `tags` | Free labels for `--tag` and the By tag table. |
 
 Unknown fields are refused, so a typo such as `expect_keyword` fails loudly

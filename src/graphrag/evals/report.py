@@ -111,10 +111,41 @@ def aggregate(cases: Sequence[dict], ks: Sequence[int], candidate_k: int) -> dic
     if gated["near_miss"]:
         m["gate.near_miss_refused"] = sum(1 for p in gated["near_miss"] if p is False)
 
+    # -- the router ---------------------------------------------------------------------------
+    routed = [c for c in cases if dig(c, "answer", "route")]
+    if routed:
+        for_docs = [c for c in routed if c["band"] in ("in_corpus", "near_miss")]
+        if for_docs:
+            # A question for the documents answered as small talk: the one way
+            # the router refuses wrongly on its own (a decline needs the probe
+            # to agree, and is counted with the gate's refusals).
+            m["router.false_declines"] = sum(
+                1 for c in for_docs if c["answer"]["outcome"] == "chat"
+            )
+        # Called unrelated by the router, then matched by the documents and
+        # answered: how often the evidence corrected it.
+        m["router.overruled"] = sum(
+            1 for c in routed
+            if c["answer"]["route"] == "out_of_scope"
+            and c["answer"]["outcome"] not in ("declined", "blocked")
+        )
+        unrelated = [c for c in routed if c["band"] == "off_topic"]
+        if unrelated:
+            m["router.declined_unrelated"] = _rate(
+                sum(1 for c in unrelated if c["answer"]["outcome"] == "declined"),
+                len(unrelated),
+            )
+    talk = [c for c in cases if c["band"] == "conversation" and c.get("answer")]
+    if talk:
+        m["conversation.ok"] = _rate(sum(1 for c in talk if not c.get("failures")), len(talk))
+
     # -- answers --------------------------------------------------------------------------------
+    # Answers written from the documents: not the gate's refusal, a block, or
+    # the router's own reply (small talk, or a decline of something unrelated).
     answered = [
         c for c in cases
-        if (c.get("answer") or {}).get("outcome") not in (None, "off_topic", "blocked")
+        if (c.get("answer") or {}).get("outcome")
+        not in (None, "off_topic", "blocked", "declined", "chat")
     ]
     ic = [c for c in answered if c["band"] == "in_corpus"]
     m["answers.run"] = len([c for c in cases if c.get("answer")])

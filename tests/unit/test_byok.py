@@ -64,7 +64,13 @@ def test_a_tampered_token_fails_without_saying_why():
     box = SecretBox([b"k" * 32])
     token = box.seal(PROVIDER_KEY, owner="o")
     version, kid, body = token.split(".", 2)
-    flipped = body[:-2] + ("A" if body[-2] != "A" else "B") + body[-1]
+    # Flip a character in the middle, where all six bits are data. Near the
+    # end the body can be padded ("...c="), and a padded group's last data
+    # character has bits the decoder throws away: flipping "C" to "A" there
+    # changed nothing, so about 1 run in 20 "tampered" an identical token and
+    # rightly failed to fail.
+    mid = len(body) // 2
+    flipped = body[:mid] + ("A" if body[mid] != "A" else "B") + body[mid + 1 :]
     with pytest.raises(SecretBoxError, match="failed authentication"):
         box.open(f"{version}.{kid}.{flipped}", owner="o")
 

@@ -31,6 +31,7 @@ interface Spec {
 // Milliseconds from the moment the question is sent.
 const SPECS: Spec[] = [
   { id: "s1", name: "guard.input", label: "Input guard", from: 0, to: 260 },
+  { id: "s0", name: "route", label: "Router", from: 0, to: 240, output: { route: "documents" } },
   { id: "s2", name: "gate.probe", label: "Relevance gate", from: 260, to: 900, output: { top_score: 0.82 } },
   { id: "s3", name: "agent.run", label: "Agent", from: 900, to: 5600 },
   { id: "s4", parent: "s3", name: "tool.call", label: "Tool", from: 1300, to: 2700, output: { tool: "hybrid_search" } },
@@ -94,6 +95,7 @@ export const DEMO_GRAPH: PipelineGraph = {
   pipeline: "query",
   nodes: [
     node("guard.input", "Input guard", "Screens the question for prompt injection and pasted secrets before anything is spent."),
+    node("route", "Router", "Decides what kind of message this is. Small talk gets a short reply and unrelated requests a polite no; questions for your documents go on.", true),
     node("gate.probe", "Relevance gate", "One probe search. If nothing in your documents scores 0.5 or more, the question is refused without a model call."),
     node("agent.run", "Agent", "The model reads the question, chooses which searches to run, then writes the answer."),
     node("tool.call", "Tool", "One of nine tools: hybrid search, graph neighbours, subgraph expansion, entity lookup, comparison and more."),
@@ -104,10 +106,13 @@ export const DEMO_GRAPH: PipelineGraph = {
     node("retrieval.rerank", "Rerank", "Candidates reordered by how well they answer the question."),
     node("check.citations", "Citation check", "Which sources the answer cited, and whether any citation was invented."),
     node("guard.output", "Output guard", "Personal data, groundedness and prompt leaks. It can withhold or rewrite the answer."),
+    node("answer.repair", "Grounding repair", "When the guard finds statements your documents don't support, they are corrected or removed, and the answer is checked again.", true),
     node("billing", "Metering", "Prompt and completion tokens across every model call in the run."),
   ],
   edges: [
     { from: "guard.input", to: "gate.probe" },
+    { from: "route", to: "gate.probe" },
+    { from: "route", to: "guard.output" },
     { from: "gate.probe", to: "agent.run" },
     { from: "agent.run", to: "tool.call" },
     { from: "tool.call", to: "retrieval.vector" },
@@ -121,5 +126,7 @@ export const DEMO_GRAPH: PipelineGraph = {
     { from: "agent.run", to: "check.citations" },
     { from: "check.citations", to: "guard.output" },
     { from: "guard.output", to: "billing" },
+    { from: "guard.output", to: "answer.repair" },
+    { from: "answer.repair", to: "billing" },
   ],
 };

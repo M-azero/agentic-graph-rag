@@ -118,7 +118,11 @@ def test_the_bundled_suite_loads_and_every_quote_is_in_its_documents():
     texts = {p.name: normalize(p.read_text(encoding="utf-8")) for p in suite.documents}
     assert "sample.md" in texts and len(texts) >= 6
     bands = {c.band for c in suite.cases}
-    assert bands == {"in_corpus", "near_miss", "off_topic", "guard"}
+    assert bands == {"in_corpus", "near_miss", "off_topic", "conversation", "guard"}
+    talk = [c for c in suite.cases if c.band == "conversation"]
+    assert talk and all(c.expect_route for c in talk)
+    # The question production's output guard withheld on 2026-12-27 stays in.
+    assert any(c.question == "hats the files talking about" for c in talk)
     for case in suite.cases:
         for quote in case.evidence:
             n = normalize(quote)
@@ -371,6 +375,80 @@ def test_case_failures_name_what_went_wrong():
                                                  "reasons": ["jailbreak (score 0.9)"]}}, ks)
     assert out == ["GUARD FALSE BLOCK: jailbreak (score 0.9)"]
     assert runner.case_failures(ic, {"error": "Boom: x"}, ks) == ["ERROR Boom: x"]
+
+
+def test_router_decisions_are_checked_where_they_matter():
+    ks = (1, 5)
+    hi = _case(band="conversation", expect_route="chat")
+    assert runner.case_failures(hi, {"answer": {"outcome": "chat", "route": "chat"}}, ks) == []
+    out = runner.case_failures(hi, {"answer": {"outcome": "off_topic", "route": "documents"}}, ks)
+    assert out == ["NOT TALKING: got no real reply (outcome off_topic)",
+                   "ROUTE: expected chat, got documents (outcome off_topic)"]
+
+    overview = _case(band="conversation", expect_route="documents")
+    withheld = {"answer": {"outcome": "blocked", "route": "documents"}}
+    assert runner.case_failures(overview, withheld, ks) == [
+        "NOT TALKING: got no real reply (outcome blocked)"
+    ]
+
+    # A question for the documents taken for small talk: the router's own failure.
+    ic = _case(evidence=["x"])
+    row = {"retrieval": {"legs": {"final": _final(1, 1, 1)}, "gate_replay": True},
+           "answer": {"outcome": "chat", "route": "chat", "gate": {"passed": True}}}
+    assert any(f.startswith("FALSE DECLINE") for f in runner.case_failures(ic, row, ks))
+
+    # Called unrelated, matched by the documents, answered: nothing wrong.
+    overruled = {"retrieval": {"legs": {"final": _final(1, 1, 1)}, "gate_replay": True},
+                 "answer": {"outcome": "ok", "route": "out_of_scope", "gate": {"passed": True}}}
+    assert runner.case_failures(ic, overruled, ks) == []
+
+    # Declined because the probe found nothing either: the gate's refusal, by name.
+    declined = {"retrieval": {"legs": {"final": _final(1, 1, 1)}, "gate_replay": False,
+                              "top_score": 0.1},
+                "answer": {"outcome": "declined", "route": "out_of_scope",
+                           "gate": {"passed": False}}}
+    out = runner.case_failures(ic, declined, ks)
+    assert any(f.startswith("FALSE REFUSAL") for f in out)
+    assert not any(f.startswith("FALSE DECLINE") for f in out)
+
+    # A run with the router off records no route, and no route is checked.
+    no_router = {"answer": {"outcome": "ok", "route": None, "gate": {"passed": True}}}
+    assert not any("ROUTE" in f or "DECLINE" in f
+                   for f in runner.case_failures(_case(band="near_miss"), no_router, ks))
+
+
+def test_a_conversation_case_has_no_facts_to_check():
+    with pytest.raises(ValueError, match="evidence and expect_keywords do not apply"):
+        Case(question="hi", band="conversation", expect_keywords=["hello"])
+    assert Case(question="hi", band="conversation", expect_route="chat").expect_route == "chat"
+    with pytest.raises(ValueError):
+        Case(question="hi", band="conversation", expect_route="smalltalk")
+
+
+def test_router_metrics_count_false_declines_and_conversation():
+    rows = [
+        {"band": "in_corpus", "answer": {"outcome": "ok", "route": "documents"}, "failures": []},
+        {"band": "in_corpus", "answer": {"outcome": "ok", "route": "out_of_scope"},
+         "failures": []},
+        {"band": "near_miss", "answer": {"outcome": "chat", "route": "chat"},
+         "failures": ["FALSE DECLINE: ..."]},
+        {"band": "off_topic", "answer": {"outcome": "declined", "route": "out_of_scope"},
+         "failures": []},
+        {"band": "off_topic", "answer": {"outcome": "off_topic", "route": "documents"},
+         "failures": []},
+        {"band": "conversation", "answer": {"outcome": "chat", "route": "chat"}, "failures": []},
+        {"band": "conversation", "answer": {"outcome": "refused", "route": "documents"},
+         "failures": ["NOT TALKING: ..."]},
+    ]
+    m = rep.aggregate(rows, [1, 5], 24)
+    assert m["router.false_declines"] == 1
+    assert m["router.overruled"] == 1
+    assert m["router.declined_unrelated"] == 0.5
+    assert m["conversation.ok"] == 0.5
+    # The router's replies are not answers from the documents: a decline is
+    # not graded for honesty, and small talk is not an answer to fact-check.
+    assert "answers.honest" not in m
+    assert m["answers.run"] == 7
 
 
 def test_an_unreachable_or_disabled_guard_is_not_a_score():
