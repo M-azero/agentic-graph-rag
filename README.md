@@ -1,794 +1,597 @@
 # Agentic Graph RAG
 
-A retrieval system that answers questions over your documents by combining two
-views of the data — a **vector index** for meaning and a **knowledge graph** for
-relationships — and letting a **tool-using agent** decide how to search.
+[![CI](https://github.com/M-azero/agentic-graph-rag/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/M-azero/agentic-graph-rag/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-It runs fully **local** (Ollama + open models, no API keys) or on **cloud APIs**
-(Claude, Gemini, OpenAI, Voyage). Run just the API with `uvicorn`, or the whole
-stack — graph database, cache, API, and web UI — with a single `docker compose up`.
+**Ask questions of your documents and get answers you can check.** Agentic Graph
+RAG stores every document twice, as a vector index for meaning and as a knowledge
+graph for relationships, and lets a tool-using agent decide how to search them.
+Every answer cites the passages it came from, and a question your documents can't
+answer gets an honest refusal instead of a guess.
 
----
+It runs fully local on Ollama with no API keys, or on cloud models. It scales from
+a single API process to a multi-user service with accounts, quotas, an admin
+console, safety screening, a live pipeline inspector, and connectors for Claude,
+ChatGPT and Gemini.
 
-## Why this exists
+## News
 
-Ordinary RAG embeds your documents and returns the chunks closest to your
-question. That is great for *"find the passage about X"* and useless for
-*"how are X and Y connected?"* — because closeness in meaning is not the same as
-a relationship in the world.
+What changed in the last two months, one entry per commit, newest first.
 
-So this project stores your data **twice**:
+- **27 Dec 2026 · Security fixes for all three web apps**
+  ([`e196321`](https://github.com/M-azero/agentic-graph-rag/commit/e196321))\
+  Cleared all 45 Dependabot alerts: Vite 6.4.6 in the chat app, the admin console
+  and the llmlens dashboard, react-router 7.18.8, es-toolkit 1.54 and patched
+  build tools. Vite 6 was the smallest upgrade that fixed the critical dev-server
+  advisory without code changes.
+- **27 Dec 2026 · Admin console updates**
+  ([`3dacdbb`](https://github.com/M-azero/agentic-graph-rag/commit/3dacdbb))\
+  Eight minor and patch updates from Dependabot's weekly group: recharts,
+  react-router-dom, fonts and the PostCSS toolchain.
+- **27 Dec 2026 · Quieter dependency PRs, steadier deploys**
+  ([`18b70a9`](https://github.com/M-azero/agentic-graph-rag/commit/18b70a9))\
+  Major npm versions are now upgraded by hand, not through weekly pull requests
+  that can only fail. The deploy health check now always looks at least once,
+  which fixed a flaky deploy test.
+- **27 Dec 2026 · AI-app connectors, your own model keys, Drive import, evals and CI/CD**
+  ([`f846160`](https://github.com/M-azero/agentic-graph-rag/commit/f846160))\
+  The largest release so far:
+  - An MCP server with OAuth sign-in for Claude, ChatGPT and Gemini, and an MCP
+    client for outside tools such as web search.
+  - Users' own model keys, encrypted with AES-256-GCM.
+  - Google Drive import.
+  - Sharper graph search: MRR 0.67 → 0.85.
+  - Faster refusals: the input guard and the relevance check run in parallel.
+  - An eval harness, and a deploy pipeline gated on approval.
+
+  Built so people can use their documents from the AI apps they already work in,
+  and so every change is measured and shipped safely.
+- **4 Dec 2026 · Keep answering when a provider runs out of credit**
+  ([`5d2bdf2`](https://github.com/M-azero/agentic-graph-rag/commit/5d2bdf2))\
+  A 402 "insufficient balance" now fails over to the next provider, like 401 and
+  403, instead of ending a streamed answer.
+- **4 Dec 2026 · Questions about the whole collection, and upload progress that stays live**
+  ([`7442e4a`](https://github.com/M-azero/agentic-graph-rag/commit/7442e4a))\
+  "What are these files about?" is now answered from community summaries
+  instead of being refused. The live stream sends only new or changed steps
+  (795 KB → 28 KB per question), and upload progress survives leaving the chat.
+- **4 Dec 2026 · Safer re-embedding**
+  ([`2374db8`](https://github.com/M-azero/agentic-graph-rag/commit/2374db8))\
+  Re-embedding drops an empty vector table instead of marking it current, so an
+  empty shelf can't fail on its next upload.
+- **4 Dec 2026 · Faster ingest, and DeepInfra for every model role**
+  ([`8c9bd15`](https://github.com/M-azero/agentic-graph-rag/commit/8c9bd15))\
+  Uploads no longer slow down as a shelf grows:
+  - Community summaries are reused when their cluster is unchanged.
+  - OCR and extraction run in parallel, and graph writes are batched.
+  - DeepInfra serves chat, extraction, OCR, embeddings and reranking.
+  - `scripts/reembed.py` switches embedding models without re-uploading.
+- **4 Dec 2026 · Explore a run as a star map**
+  ([`40384a3`](https://github.com/M-azero/agentic-graph-rag/commit/40384a3))\
+  The pipeline inspector draws each run as a radial tree that you can pan,
+  zoom, fold open and replay.
+- **3 Dec 2026 · Housekeeping**
+  ([`4460398`](https://github.com/M-azero/agentic-graph-rag/commit/4460398))\
+  This commit added a stray browser-test snapshot to the repository by mistake.
+  `f846160` removed it and git-ignores that folder.
+- **3 Dec 2026 · Nebula redesign with live token streaming**
+  ([`5399bf5`](https://github.com/M-azero/agentic-graph-rag/commit/5399bf5))\
+  - A new visual design, with dark and light themes.
+  - Answers stream token by token while each pipeline stage lights up, and the
+    safety guard checks a streamed answer before it stands.
+  - Uploads show live progress.
+  - The account page became a usage dashboard.
+
+## Contents
+
+- [Why we built it](#why-we-built-it)
+- [What it does](#what-it-does)
+- [How it works](#how-it-works)
+- [Results](#results)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Connect Claude, ChatGPT or Gemini](#connect-claude-chatgpt-or-gemini)
+- [API](#api)
+- [Security and operations](#security-and-operations)
+- [Deployment](#deployment)
+- [Project layout](#project-layout)
+- [Documentation](#documentation)
+- [Development](#development)
+- [Roadmap](#roadmap)
+- [License](#license)
+
+## Why we built it
+
+Ordinary retrieval-augmented generation (RAG) embeds your documents and returns
+the passages closest to your question. That works for *"find the passage about
+X"* and fails on *"how are X and Y connected?"*, because closeness in meaning is
+not a relationship in the world. It also fails quietly: when retrieval comes up
+short, the model answers from its training data and cites your file anyway.
+
+We built Agentic Graph RAG to close three gaps:
+
+1. **Relationship questions.** A knowledge graph of entities and typed
+   relations, linked back to the passages that mention them, answers multi-hop
+   questions that a vector index can't reach.
+2. **Answers you can trust.** The system is closed-domain. It answers only from
+   your documents, checks every citation before an answer stands, and refuses
+   when the documents don't cover the question.
+3. **Running it for real users.** Per-user isolation, quotas, accounts, safety
+   screening, observability and a reversible, automated deploy: the parts a demo
+   leaves out and a service can't do without.
+
+So every document is stored twice:
 
 | Representation | Answers questions like | How |
 | --- | --- | --- |
-| Vector index | "find text about warehouse robots" | embed chunks, nearest-neighbor search |
-| Knowledge graph | "who founded the company that makes the Pallet Pilot?" | entities + typed relationships |
+| Vector index | "find text about warehouse robots" | embedded chunks, nearest-neighbour search |
+| Knowledge graph | "who founded the company that makes the Pallet Pilot?" | entities and typed relationships |
 
-An agent reads your question and chooses the right tool — vector search, graph
-traversal, keyword lookup, or a combination. That is the "agentic" part: it is
-not a fixed pipeline, it *reasons about how to retrieve*.
+An agent reads each question and chooses how to search: vector search, graph
+traversal, keyword lookup, or a combination. That is the *agentic* part:
+retrieval is a decision, not a fixed pipeline.
 
----
+## What it does
 
-## How it works (the 60-second version)
+**Answers you can check**
+- Hybrid retrieval: vector, graph and keyword search run in parallel, are merged
+  with reciprocal rank fusion (RRF), then reranked.
+- A LangGraph agent chooses its tools: hybrid search, graph neighbours, subgraph
+  expansion, entity lookup, side-by-side comparison, and global search over
+  community summaries for questions about the whole collection.
+- Every claim cites a passage. A review loop checks the citations and revises
+  unsupported claims before the answer is final.
+- A relevance gate refuses off-topic questions before any model runs.
+- Four answer styles (concise, detailed, technical, ELI5) and ten job presets:
+  Study, Finance, Legal, Research, Medical, Code, Business, Writing, Teaching and
+  Summarize.
 
-**Ingesting a document:**
+**Documents in, knowledge graph out**
+- PDF, Word, PowerPoint, Excel, CSV, JSON, HTML, plain text and images. Scanned
+  pages go through OCR, with a vision model or Tesseract.
+- Three chunking strategies, LLM extraction of entities and relations, entity
+  resolution that merges duplicates, and community summaries for each cluster.
+- Add files by browser upload, from Google Drive, from a URL, or from the
+  command line. Progress streams live, stage by stage.
+- Shelves keep subjects apart: each shelf is its own knowledge base.
 
+**Safety built in**
+- Optional guardrails screen each question before the agent runs: prompt
+  injection, jailbreaks, off-topic requests and pasted secrets.
+- They screen each answer after it: PII and secret redaction, groundedness, and
+  leaks of the system prompt.
+- Retrieved text is treated as untrusted data. It is sanitised and fenced, so a
+  document can't give the agent instructions.
+
+**Use it from other AI apps**
+- A built-in MCP server makes your shelves available to Claude, ChatGPT and
+  Gemini. Users sign in with OAuth, and other clients can use API keys.
+- An MCP client gives shelves that opt in outside tools, such as web search.
+
+**Run it as a service**
+- Accounts with email verification, sessions, API keys, password reset and
+  login lockout.
+- Per-user limits on messages, tokens, documents and storage. They are enforced
+  before any model runs.
+- Users can bring their own model key, encrypted at rest.
+- An admin console for users, limits, usage, models, system status and the
+  audit log.
+- A pipeline inspector that draws every run as it happens.
+- Prometheus metrics, optional llmlens tracing, and an eval harness with
+  baselines.
+- Docker Compose behind Caddy with automatic TLS, plus CI/CD with an approval
+  gate, pre-migration backups and automatic rollback.
+
+## How it works
+
+**Answering a question**
+
+```mermaid
+flowchart LR
+    Q(["Question"]) --> S{"Input guard and<br/>relevance gate<br/>(in parallel)"}
+    S -->|"off-topic or unsafe"| N(["Honest refusal"])
+    S -->|"passes"| A["Agent<br/>(LangGraph)"]
+    A -->|"tool call"| H["Hybrid retrieval"]
+    H --> V["Vector"]
+    H --> G["Graph"]
+    H --> K["Keyword"]
+    V --> F["Fusion (RRF)"]
+    G --> F
+    K --> F
+    F --> R["Rerank"]
+    R -->|"cited passages"| A
+    A --> C["Citation review"]
+    C --> O["Output guard"]
+    O --> Ans(["Answer with sources"])
 ```
-file ──▶ load ──▶ chunk ──▶ embed ──▶ vector index
- (PDF/Word/Slides │                        │
-  Excel/CSV/JSON  └──▶ LLM extracts ──▶ knowledge graph ──▶ resolve duplicates
-  HTML/text/image)     entities +       (entities linked to      + summarize
-                      relationships      the chunks that           communities
-                                         mention them)
+
+1. The input guard and the relevance gate run at the same time.
+2. The agent calls tools: `hybrid_search`, `vector_search`, `fulltext_search`,
+   `graph_neighbors`, `expand_subgraph`, `get_entity`, `read_around`, `compare`
+   and `global_search`.
+3. Hybrid retrieval runs its three legs concurrently, fuses the results, and
+   reranks them.
+4. A review loop checks each citation against its passage.
+5. The output guard redacts PII and secrets, and blocks an answer the documents
+   don't support.
+
+Chat streams the answer token by token. If the guard rules against a streamed
+draft, it retracts or rewrites it on screen, and only cleared text is saved.
+
+**Ingesting a document**
+
+```mermaid
+flowchart LR
+    D(["File, URL or<br/>Google Drive"]) --> L["Load<br/>(OCR for scans)"]
+    L --> C["Chunk"]
+    C --> E["Embed"]
+    E --> VS[("Vector index")]
+    C --> X["Extract entities<br/>and relations"]
+    X --> KG[("Knowledge graph")]
+    KG --> ER["Resolve duplicates"]
+    ER --> CS["Summarize communities"]
 ```
 
-Images and scanned PDFs are read by a small vision model (**OCR**) before
-chunking, so a picture of text becomes searchable text. A page goes to OCR when
-its text layer is thinner than `ocr.min_text_chars` — not merely when it's empty,
-because scans usually carry a page number or a scanner header, and "has some
-text" is not "was read".
+A page goes to OCR when its text layer is thinner than `ocr.min_text_chars`, not
+merely when it is empty, because scans usually carry a page number or a scanner
+header. After a document lands, two passes enrich the graph:
+- **Entity resolution** folds duplicates that the per-chunk extractor couldn't
+  match, such as "Acme" and "Acme Robotics".
+- **Community summaries** describe each cluster of the graph, so the agent can
+  answer whole-collection questions.
 
-After a document lands, two enrichment passes run: **entity resolution** folds
-duplicates the per-chunk extractor couldn't see were the same thing ("Acme" and
-"Acme Robotics"), and **community summaries** cluster the graph and describe each
-cluster, so the agent can answer whole-corpus questions, not just chunk lookups.
+**Grounded by design.** The relevance gate compares the best passage's rerank
+score with `retrieval.min_relevance`, and refuses the question before any model
+call when it is lower. Measured on a set of software-engineering notes with
+Cohere `rerank-v4`, in-topic questions scored 0.70–0.89 and off-topic ones
+0.11–0.20, so a threshold of 0.5 separates them with room to spare. Questions
+about the documents themselves ("summarize my slides") score low on every
+passage, so they bypass the threshold and are answered from community
+summaries. An empty shelf is still refused. On top of the gate, the system
+prompt forbids outside knowledge and invented citations, and the guard's
+groundedness check is the final backstop.
 
-**Answering a question:**
+**See every step.** The pipeline inspector (`/pipeline` in the web app) draws
+the answering, ingestion and review pipelines, and lights up each step as a real
+run passes through it. Select a step to see what it received and returned, how
+long it took and what it cost. The inspector adds almost nothing to a request
+when no one is watching. Setting `trace.enabled: false` removes it.
 
-```
-question ──▶ agent ──▶ picks tool(s) ──▶ hybrid retrieval ──▶ rerank ──▶ answer + sources
-                        │                 (vector ⊕ graph ⊕ keyword,
-                        │                  run in parallel, fused with RRF)
-                        └── graph_neighbors, expand_subgraph, compare,
-                            get_entity, global_search, ...
-```
+Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design and the
+reasoning behind it.
 
-The agent cites the exact chunks it used. Answers come in a **style** you choose
-(concise / detailed / technical / ELI5), it can **compare** several subjects side
-by side, and for corpus-wide questions ("what are the main themes?") it reads the
-**community summaries** instead of hunting for a single passage. The three legs of
-hybrid retrieval run concurrently, and the UI shows which tool the agent is
-running while you wait.
+## Results
 
-For the full picture, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Measured with the bundled eval harness (`make eval`) on 27 December 2026, using
+the sample suite in `data/eval/` with the production profile. The suite has 29
+answerable questions over five documents, 16 near-misses, 8 off-topic questions
+and 12 guard cases.
 
----
+| What was measured | Result |
+| --- | --- |
+| Final ranking after rerank: MRR · recall@1 · recall@5 | 1.00 · 0.97 · 1.00 |
+| Each retrieval leg alone (MRR): vector · graph · keyword | 0.95 · 0.85 · 0.98 |
+| The three legs fused, before rerank (MRR) | 0.98 |
+| Relevance gate: answerable questions wrongly refused | 0 of 29 |
+| Relevance gate: off-topic questions refused | 8 of 8 |
+| Safety guard: cases decided correctly | 12 of 12 (no false or missed blocks) |
 
-## See how it answers — the pipeline inspector
+Your corpus will differ. `make eval` can draft a suite from your own documents;
+see [`docs/EVALUATION.md`](docs/EVALUATION.md).
 
-A tool-using agent, three retrieval legs, fusion, a reranker, two safety
-checks — most of that is invisible from a chat window, which shows an answer and
-a spinner. The **pipeline inspector** (`/pipeline` in the web app) draws each
-pipeline as a diagram and **lights up every block as a real run passes through
-it**. Click a block to see what that step actually received and returned — the
-function behind it, its input and output, how long it took, what it cost.
+## Quick start
 
-```
-question ─▶ [input guard] ─▶ [gate] ─▶ [agent] ─▶ [tool] ─┬▶ [vector] ┐
-                                                          ├▶ [graph]  ├▶ [RRF] ─▶ [rerank]
-                                                          └▶ [keyword]┘
-              ─▶ [citation check] ─▶ [output guard] ─▶ [answer + tokens]
-```
+### With Docker (the whole stack)
 
-It covers all three pipelines — **answering**, **ingestion** (load → chunk →
-embed → extract → resolve → summarize), and the **review loop** — and a run is a
-real run: it calls the same models and counts against the same quota as asking
-in Chat, and the answer is only shown once the output guard has cleared it.
-
-The mechanism is a per-run step recorder (`graphrag.trace`) bound the same way
-the token meter and source collector already are — so with nothing watching it
-costs a single context-variable read, and the normal query path is unchanged.
-On by default; set `trace.enabled: false` to remove the surface entirely.
-
----
-
-## New: two features, built in — safety & observability
-
-This is the head of a three-project series. Its two companions — linked in the
-table below — are **separate standalone projects of mine, merged into this repo as
-optional, off-by-default features** while each still lives and evolves in its own
-repository. Both are **fail-safe**: a stock run is unchanged, and neither can take
-the app down.
-
-| Feature | What it does here | Turn it on |
-| --- | --- | --- |
-| 🛡️ **[Guardrails & Safety Layer](https://github.com/mohamedshahrah/Guardrails-Safety-Layer-for-LLM-Apps)** | Screens every question **before** the agent runs (prompt-injection / jailbreak / off-topic / pasted secrets → refuse without spending a token) and every answer **after** (PII & secret **redaction**, RAG **groundedness**, system-prompt **leak**). | `safety.enabled: true` |
-| 🔭 **[llmlens observability](https://github.com/mohamedshahrah/LLMlens)** | Traces every agent run — prompts, latency, tokens, **cost per user**, tool calls, errors — to a self-hosted dashboard with alerting. One `instrument("langchain")` call captures the whole tool-using loop. | `observability.enabled: true` |
-
-The safety layer doesn't just observe — it **enforces and explains**. On the
-non-streaming answer path a `block` verdict withholds the answer and a redaction
-swaps in the PII-clean text *before* either reaches the browser. Chat streams the
-answer word by word instead, so there the guard works as *stream, then retract*:
-anything shaped like an e-mail address or a credential is masked before it leaves
-the server, the output guard still rules on the whole answer, and a block retracts
-the draft on screen while a redaction rewrites it in place — only the text the guard
-cleared is ever saved. Either way the verdict rides back with the answer so the UI
-shows the reader *why* an answer was blocked, flagged, or redacted. The judge behind it is any OpenAI-compatible model you point
-it at — `GUARD_LLM_PROVIDER` / `_MODEL` / `_BASE_URL` / `_API_KEY`, from a hosted
-Gemini/DeepSeek to a local Ollama, or `mock` for an offline, key-free run.
-
-What lives here under [`integrations/`](integrations/) is a **vendored copy of
-each repo linked above** — merged in so the whole system builds and ships as one
-project — and the glue that wires them into the RAG is in `src/graphrag/safety/`
-and `src/graphrag/observability/`. Both run in the **same compose project** as the
-RAG stack — one command brings up everything:
+This brings up Neo4j, Postgres, Redis, the API, both web apps and a TLS reverse
+proxy:
 
 ```bash
-make deploy          # RAG + Guardrails + llmlens, one stack, one command
-# or lighter:
-make up-features     # RAG + Guardrails only (skips the heavier llmlens platform)
+git clone https://github.com/M-azero/agentic-graph-rag.git && cd agentic-graph-rag
+cp .env.example .env            # set the Neo4j and Postgres passwords, and your API keys
+make setup PROFILE=production   # or PROFILE=local: everything on Ollama, no keys, no accounts
+make up                         # builds and starts the stack, then applies migrations
 ```
 
-**How they're connected, end to end → [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md).**
+Then open:
 
----
+| Service | Address |
+| --- | --- |
+| Web app | http://localhost |
+| Admin console | http://localhost/admin (needs an admin account) |
+| API docs (try any endpoint) | http://localhost:8000/docs |
+| Neo4j browser | http://localhost:7474 |
 
-## Grounded answering — it only speaks from your documents
+Sign up with your email and enter the 6-digit code. If neither `RESEND_API_KEY`
+nor `BREVO_API_KEY` is set, the code goes to the server log instead:
+`docker compose logs api | grep "code is"`. To make yourself an admin, run
+`make admin EMAIL=you@example.com`, or set `GRAPHRAG_ADMIN_EMAIL`.
 
-A RAG system's worst failure isn't a bad retrieval — it's a confident answer the
-documents never supported, with a citation bolted on for credibility. Ask a stock
-agent *"what's 55 × 88?"* or *"write me a web scraper"* and it will happily answer
-from its training data and cite your PDF anyway. This one is **closed-domain**: it
-answers from your corpus or it refuses — it never falls back on the model's
-general knowledge.
-
-Two layers enforce that, one deterministic and one in the prompt.
-
-**A relevance gate, before the model runs.** Every question is first probed
-against the knowledge base; if the best chunk's rerank score is below
-`retrieval.min_relevance`, the request is refused on the spot — no model call, no
-tokens spent, no fabricated citation. The threshold is a real number calibrated to
-your corpus, not a guess. Measured on a set of software-engineering notes with
-Cohere `rerank-v4`:
-
-| Question | Top score | |
-| --- | --- | --- |
-| "use case diagram and actors" — *in the docs* | 0.89 | ✅ answered |
-| "software requirements engineering" — *in the docs* | 0.70 | ✅ answered |
-| "write me a python web scraper" — *adjacent, not in the docs* | 0.49 | ⛔ refused |
-| "what is 55 × 88?" | 0.17 | ⛔ refused |
-| "weather forecast tomorrow" | 0.20 | ⛔ refused |
-
-In-topic questions cluster at 0.70–0.89 and off-topic at 0.11–0.20, so
-`min_relevance: 0.5` separates them with margin to spare. Raise it to be stricter,
-lower it if oblique-but-valid questions get turned away, or set `0` to disable the
-gate. It costs one extra retrieval per question and guards `/query` and `/compare`
-alike.
-
-One kind of question the score cannot judge: a question about the documents
-themselves — "what are these files about?", "summarize my slides". No single
-passage answers it, so every passage scores near zero (0.0001–0.002 with
-Qwen3-Reranker-8B) and a plain threshold refuses the first thing a new user asks.
-When a question names the user's own documents (`retrieval/overview.py`), a low
-score does not refuse it; the agent answers from the community summaries
-(`global_search`), and the output guard's groundedness judge is given those
-summaries to check the answer against. An empty shelf is still refused.
-
-**A strict closed-domain prompt, as the model's own rule.** The agent is told it
-has *no outside knowledge*: it must call a tool before answering, every claim must
-trace to a retrieved chunk it can cite, it may never invent a citation, and when
-the documents don't contain the answer it emits one fixed refusal instead of
-improvising. This catches the borderline cases the numeric gate lets through; the
-safety layer's **groundedness check** blocks an ungrounded answer as the final
-backstop.
-
-The net effect: a question your documents can answer comes back grounded and
-cited; anything else comes back as an honest *"I can't find that in the knowledge
-base"* — never a plausible invention.
-
----
-
-## Quickstart
-
-### Option A — one command (Docker)
-
-Brings up Neo4j, **Postgres**, Redis, the API, the web UI, and a **TLS reverse
-proxy** together. Per-container RAM/CPU caps are set in `.env` (`*_MEM_LIMIT` /
-`*_CPU_LIMIT`); the defaults target a 4 vCPU / 12 GB VPS.
-
-```bash
-git clone <your-repo-url> agentic-graph-rag && cd agentic-graph-rag
-cp .env.example .env          # set the Neo4j + Postgres passwords and your API keys
-make setup PROFILE=production # or: PROFILE=local  (fully local, no keys, no accounts)
-make up
-docker compose exec api alembic upgrade head   # create the account tables
-```
-
-The proxy only starts once the API reports healthy (compose waits on a
-healthcheck), so when it's up, the whole stack is up. Then open:
-
-- **Web UI** — http://localhost
-- **Admin console** — http://localhost/admin  (needs an account with the admin role)
-- **API docs (Swagger, test any endpoint here)** — http://localhost:8000/docs
-- **Neo4j browser** — http://localhost:7474
-
-Sign up with your email, enter the 6-digit code, and you're in. Without a
-`RESEND_API_KEY` / `BREVO_API_KEY` the code is written to the server log instead
-of sent — fine for a first run:
-
-```bash
-docker compose logs api | grep "code is"
-```
-
-To claim the admin panel, set `GRAPHRAG_ADMIN_EMAIL` to the address you signed
-up with and restart, or promote it directly:
-
-```bash
-docker compose exec api graphrag promote-admin you@example.com
-```
-
-**The whole workflow lives in the browser:** drag-and-drop document upload (or
-picking files from Google Drive, [`docs/GOOGLE-DRIVE.md`](docs/GOOGLE-DRIVE.md)) with
-per-file ingest progress streamed stage by stage, a chat that streams each answer
-word by word while its pipeline stages light up, with the **sources** behind every
-answer, an account page with your usage against your limits, and — for admins —
-users, limits, usage charts and per-tenant graph inspection.
-
-> **Profiles decide whether authentication is on.** `local` and `api` are
-> development profiles: auth is **off**, and any caller can act as any user via
-> the `X-User-Id` header. Use `production` for anything reachable from a
-> network. The API logs a warning at startup when auth is disabled.
-
-**Switch the LLM between local and API with one line.** Set `GRAPHRAG_LLM` in
-`.env` and restart the API — only the chat model changes, so your ingested
-corpus keeps working (switching *profiles* also swaps the embedder, which
-means re-ingesting):
-
-```bash
-GRAPHRAG_LLM=ollama:gemma4:e4b-it-q4_K_M   # ← local
-GRAPHRAG_LLM=gemini:gemini-3.5-flash       # ← API
-docker compose up -d api                   # apply
-```
-
-See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#the-one-change-llm-toggle).
-
-Ingest the sample corpus and ask a question:
+To try it out, ingest the sample document and ask a question:
 
 ```bash
 docker compose exec api graphrag ingest data/sample.md
-# then ask in the web UI: "How are Acme Robotics and Riverside University connected?"
+# then ask in the web app: "How are Acme Robotics and Riverside University connected?"
 ```
 
-Fully local? The `local` profile talks to **the Ollama already running on your
-host** (`host.docker.internal:11434`), so it reuses models you've pulled instead
-of downloading them again inside a container. Pull these:
+> **Profiles decide whether authentication is on.** `local` and `api` are
+> development profiles: authentication is off, and any caller can act as any
+> user through the `X-User-Id` header. Use `production` for anything reachable
+> from a network. The API logs a warning at startup when authentication is off.
+
+**Fully local.** The `local` profile uses the Ollama already running on your
+host (`host.docker.internal:11434`), so it reuses models you have pulled:
 
 ```bash
-ollama pull gemma4:e4b-it-q4_K_M   # chat + reranking + graph extraction
-ollama pull gemma3:4b              # OCR (reads images; see note below)
+ollama pull gemma4:e4b-it-q4_K_M   # chat, reranking and graph extraction
+ollama pull gemma3:4b              # OCR
 ollama pull bge-m3                 # embeddings
 make setup PROFILE=local && make up
 ```
 
-No Ollama on the host? Bring up the bundled one instead — `docker compose
---profile local up -d ollama`, set `GRAPHRAG_OLLAMA_BASE_URL_INTERNAL=http://ollama:11434`,
-and pull the models inside that container.
+If Ollama isn't on your host, start the bundled container with
+`docker compose --profile local up -d ollama` and set
+`GRAPHRAG_OLLAMA_BASE_URL_INTERNAL=http://ollama:11434`. Then pull the models
+inside that container.
 
-**Why two models:** OCR and reasoning have different requirements, and a model
-that claims both doesn't always deliver both. `gemma4:e4b-it-q4_K_M` reports
-`vision` in `ollama show` but ignores attached images, so OCR uses `gemma3:4b`.
-Extraction stays on gemma4 — gemma3 is small enough that it fills the graph with
-document-local labels. Every role is a separate config key, so pick per role and
-verify rather than trust the capability list. See
-[`docs/PROVIDERS.md`](docs/PROVIDERS.md).
+### Without Docker (just the API)
 
-### Option B — just the API (no Docker)
-
-You need a Neo4j and a Redis reachable from your machine, plus Postgres if you
-want accounts (`docker compose up neo4j redis postgres`).
+You need Neo4j and Redis, plus Postgres for accounts. Running
+`docker compose up neo4j redis postgres` starts all three.
 
 ```bash
-pip install -e ".[dev,extras]"   # extras = Cohere/Voyage providers the cloud profiles use
-cp .env.example .env          # point GRAPHRAG_NEO4J_* / _REDIS_URL / _DATABASE_URL at your services
-alembic upgrade head          # only needed for the production profile
-make serve PROFILE=local      # uvicorn on :8000, docs at /docs
+pip install -e ".[dev,extras]"    # extras: the Cohere and Voyage providers
+cp .env.example .env              # point GRAPHRAG_NEO4J_*, _REDIS_URL and _DATABASE_URL at them
+alembic upgrade head              # production profile only
+make serve PROFILE=local          # uvicorn on :8000, docs at /docs
 graphrag ingest data/sample.md
 graphrag query "How are Acme Robotics and Riverside University connected?"
 ```
 
----
+## Configuration
 
-## The API
+Settings are layered: `configs/default.yaml`, then `configs/<profile>.yaml`,
+then `.env`. Every setting is documented in `configs/default.yaml`.
 
-With the `production` profile every request carries a **session cookie** (the
-web UI) or an **API key** (`Authorization: Bearer grk_…`, for scripts). Each
-account gets a fully isolated knowledge base — its own Neo4j corpus and its own
-DuckDB vector file — while the heavy models are loaded once and shared across
-everyone, so adding users costs almost no extra memory.
+| Profile | Models | Accounts |
+| --- | --- | --- |
+| `production` | DeepInfra first for every role: DeepSeek-V4-Flash for chat, its 0731 release for extraction, Qwen3-Embedding-8B, Qwen3-Reranker-8B and Mistral-Small-3.2 for OCR. DeepSeek, GPT-OSS, Cohere and Gemini serve as fallbacks. | on |
+| `local` | Ollama on your host: gemma4 for chat, reranking and extraction, gemma3 for OCR, bge-m3 for embeddings | off |
+| `local-gemma` | As `local`, with a larger Gemma 4 for chat | off |
+| `api` | Claude for chat, Voyage embeddings and reranking, Gemini for OCR | off |
 
-Within an account, **shelves** split that knowledge base by subject. A maths
-textbook and a programming manual get their own corpus each, so their entities
-and community summaries never merge — upload to a shelf, and a question searches
-that shelf alone. Each shelf also remembers which of the ten **job presets**
-(Study, Finance, Legal, Research, Medical, Code, Business, Writing, Teaching,
-Summarize) it opens with. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) →
-Shelves.
+Each of the five model roles has its own config key: `llm`, `ingestion.llm`,
+`ocr.vision_llm`, `retrieval.rerank` and `embeddings`. Each takes a `fallbacks`
+list, so one dead key degrades the service instead of stopping it. A provider
+that keeps failing is benched for a few minutes, not retried on every request.
 
-Development profiles have auth off and fall back to the `X-User-Id` header. See
-[`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) → Multi-user.
+To change only the chat model, set one line and restart the API. The ingested
+corpus keeps working:
 
 ```bash
-# Sign up, verify, and use the session — or mint a key and skip the cookie:
-graphrag apikey you@example.com
-curl -H "Authorization: Bearer grk_…" -X POST localhost:8000/query \
+GRAPHRAG_LLM=ollama:gemma4:e4b-it-q4_K_M   # local
+GRAPHRAG_LLM=gemini:gemini-3.5-flash       # API
+docker compose up -d api
+```
+
+Changing profiles also swaps the embedder. That changes the vectors, so re-embed
+what is stored with `scripts/reembed.py`.
+
+On a small GPU, the context length (`num_ctx`) matters more than the model you
+pick. The details, measured on a 6 GB card, are in
+[`docs/PROVIDERS.md`](docs/PROVIDERS.md). Every setting is covered in
+[`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
+
+## Connect Claude, ChatGPT or Gemini
+
+The built-in MCP server lets people use their shelves from the AI apps they
+already work in. It exposes five tools: `list_shelves`, `search`, `fetch`, `ask`
+and `list_documents`. It also offers study prompts. Its address is
+`https://<your-host>/api/mcp`.
+
+| App | Where to add the address | Who can use it |
+| --- | --- | --- |
+| Claude (web and desktop) | Customize → Connectors → Add custom connector | All plans |
+| ChatGPT (web) | Plugins → + → Add custom MCP server | Business, Enterprise and Edu workspaces |
+| Gemini (web) | Settings → Connected Apps → Add a custom app | Personal Google accounts in the US |
+
+Each app signs in with OAuth 2.1, using dynamic client registration and PKCE, so
+users only paste the address and approve access. Any other MCP client can use a
+personal API key. The operator sets `GRAPHRAG_PUBLIC_API_URL` once, and users
+need nothing else. For setup details, plan limits and troubleshooting, see
+[`docs/MCP.md`](docs/MCP.md).
+
+## API
+
+With the `production` profile, every request carries a session cookie (the web
+app) or an API key (`Authorization: Bearer grk_…`). Behind the bundled proxy,
+every path below is served under `/api`. Every endpoint can be tried
+interactively at `/docs`.
+
+```bash
+graphrag apikey you@example.com   # mint a key for scripts
+curl -X POST localhost:8000/query -H "Authorization: Bearer grk_…" \
      -H 'Content-Type: application/json' -d '{"question":"...","stream":false}'
 ```
 
-| Method | Path | What it does |
-| --- | --- | --- |
-| `POST` | `/auth/signup` · `/auth/verify` · `/auth/login` · `/auth/logout` | Create an account, confirm the emailed code, sign in and out. |
-| `GET`  | `/auth/me` · `/auth/limits` | Who am I; my allowances and what I've used. |
-| `GET`/`POST`/`DELETE` | `/auth/keys` | Personal API keys (shown once). |
-| `GET`/`POST`/`PATCH`/`DELETE` | `/threads` · `/threads/{id}` · `/threads/{id}/messages` | Conversations and their transcripts. |
-| `GET`/`POST`/`PATCH`/`DELETE` | `/shelves` · `/shelves/{id}` | Subjects: a separate knowledge base per shelf. Deleting one takes its documents and graph with it. |
-| `GET`  | `/shelves/presets` | The ten job presets the composer offers. |
-| `GET`  | `/admin/users` · `/admin/users/{id}` | List, search and inspect accounts. |
-| `PATCH`/`DELETE` | `/admin/users/{id}` | Suspend, change role, or purge everything they own. |
-| `GET`/`PUT` | `/admin/limits` · `/admin/users/{id}/limits` · `/admin/limits/bulk` | Limits: global defaults, per user, or applied to everyone. |
-| `GET`  | `/admin/usage` · `/admin/system` · `/admin/audit` | Usage over time, service status, admin action log. |
-| `GET`  | `/admin/users/{id}/graph` · `/graph/sample` | A tenant's knowledge-graph stats and a slice to visualize. |
-| `POST` | `/query` | Ask a question. Streams the answer (SSE) by default; returns sources used. Takes `preset` (the job) and, on a new thread, `shelf_id`. |
-| `POST` | `/compare` | Side-by-side comparison of several subjects. |
-| `POST` | `/search` | Raw hybrid retrieval, no LLM — see exactly what the retriever returns. |
-| `GET`  | `/trace/pipelines` | The pipeline diagrams (nodes + edges) the inspector draws. |
-| `POST` | `/trace/query` | Run a real question with the inspector watching — streams each step (SSE), then the answer. Billed like `/query`. |
-| `GET`  | `/trace/runs` · `/trace/{id}` | Your recent traced runs, and one finished run (query or ingest) by id. |
-| `POST` | `/ingest` | Ingest a server-side path (under `data/`) **or an http(s) URL** (background job). |
-| `POST` | `/ingest/upload` | Upload and ingest a file. |
-| `GET`  | `/ingest/{job_id}` | Check ingest progress. |
-| `GET`  | `/ingest/{job_id}/events` | Follow one ingest live (SSE): `status` and `step` events until `done`. |
-| `GET`  | `/ingest/files` | List your uploaded files and slots used. `?shelf_id=` narrows to one shelf. |
-| `GET`  | `/ingest/drive-picker` | What the browser needs for Google Drive import; 404 when not set up. |
-| `DELETE` | `/ingest/files/{file_id}` | Delete a file, its chunks and orphaned entities, and free its slot. |
-| `GET`  | `/usage` | Per-user token usage (admin-gated). |
-| `GET`  | `/health` · `/ready` · `/metrics` | Liveness / readiness / Prometheus metrics. |
+| Area | Endpoints |
+| --- | --- |
+| Ask | `POST /query` (streams over SSE by default; takes a preset and, on a new thread, a shelf) · `POST /compare` · `POST /search` (retrieval only, no LLM) |
+| Documents | `POST /ingest` (a path under `data/`, or an http(s) URL) · `POST /ingest/upload` · `GET /ingest/{job_id}` · `GET /ingest/{job_id}/events` (SSE) · `GET /ingest/files` · `DELETE /ingest/files/{file_id}` · `GET /ingest/drive-picker` |
+| Conversations and shelves | `/threads` · `/threads/{id}` · `/threads/{id}/messages` · `/shelves` · `/shelves/{id}` · `/shelves/presets` |
+| Account | `/auth/signup` · `/auth/verify` · `/auth/login` · `/auth/logout` · `/auth/me` · `/auth/limits` · `/auth/keys` · `/auth/sessions` · `/auth/forgot-password` · `/auth/reset-password` · `/auth/change-password` |
+| Own model key | `GET` · `PUT` · `PATCH` · `DELETE /auth/llm-key` · `POST /auth/llm-key/test` |
+| AI apps (MCP) | `/mcp` · `/oauth/register` · `/oauth/authorize` · `/oauth/token` · `/oauth/revoke` · `/oauth/connections` · `/.well-known/oauth-protected-resource` · `/.well-known/oauth-authorization-server` |
+| Pipeline inspector | `GET /trace/pipelines` · `POST /trace/query` · `GET /trace/runs` · `GET /trace/{id}` |
+| Admin | `/admin/users` (and per-user detail, limits, graph, unlock, reset) · `/admin/limits` · `/admin/usage` · `/admin/models` · `/admin/system` · `/admin/audit` |
+| Operations | `GET /health` · `GET /ready` · `GET /metrics` · `GET /usage` |
 
-Every endpoint is testable interactively at **`/docs`** — that page is generated
-by FastAPI, so "write and test a request" needs no extra tool.
+## Security and operations
 
----
+The system is built to run as a controllable service, not just a demo.
 
-## Configuration in one breath
+- **Accounts.** Email and password, with a 6-digit code that proves the address
+  before the account activates.
+  - Sessions are server-side: the database stores only a hash of the token, and
+    the cookie is httpOnly and SameSite=Lax.
+  - Suspending an account ends its sessions and its API keys at once.
+  - Signup and login answer the same way for known and unknown addresses.
+  - Password reset, a revocable list of signed-in devices, per-IP limits on
+    sign-in endpoints, and a lockout with exponential backoff. `make unlock`
+    clears a lockout.
+- **Enforced limits.** Messages per minute and per day, tokens per day and per
+  month, documents, storage, indexed chunks and conversations. A refused
+  request never reaches a model, and the 429 names the limit and when it resets.
+- **Isolation.** Each account gets its own Neo4j corpus and its own DuckDB
+  vector file. Ids are checked against their owner on every access, and a
+  resource you don't own returns 404, so ids can't be probed.
+- **Prompt-injection hardening.** Everything a tool returns is sanitised and
+  wrapped in `<untrusted_data>` markers that the system prompt defines as
+  evidence, never instructions. A chunk can't forge the closing marker. The
+  answer style is a fixed choice, the model is checked against an allowlist,
+  and thread ids are ownership-checked.
+- **Encrypted model keys.** Users' own provider keys are sealed with AES-256-GCM
+  under `GRAPHRAG_SECRETS_KEY`, which lives only in the server's `.env`. To
+  rotate it, set `NEW,OLD`.
+- **Closed ports.** Every container except the proxy binds to `127.0.0.1`, and
+  `make ports` fails if one doesn't. That binding is the real control: `ufw deny`
+  doesn't close a published container port.
+- **Confined ingest.** A server-side path is fenced to `data/`, and URLs are
+  fetched with a size cap.
+- **Durable memory.** Conversation state lives in a LangGraph checkpointer in
+  Postgres (Redis also works), so multi-turn context survives restarts.
+- **Observability.** Prometheus metrics at `/metrics`, labelled by route
+  template; usage events in Postgres behind the admin charts; structured logs;
+  and optional llmlens tracing of every agent run.
+- **Resource caps.** Every container has RAM and CPU limits set in `.env`. The
+  defaults fit a 4 vCPU, 12 GB server with headroom.
 
-Settings are layered: `configs/default.yaml` → `configs/<profile>.yaml` → `.env`.
-Three ready-made profiles ship with the repo:
+## Deployment
 
-- **`production.yaml`** — the deployment: accounts and limits **on**, DeepInfra
-  first for every role — DeepSeek-V4-Flash chat and extraction (0731),
-  `Qwen3-Embedding-8B` + `Qwen3-Reranker-8B`, Mistral-Small OCR — with
-  DeepSeek and Cohere as fallbacks, DuckDB vectors, Postgres for accounts and
-  agent memory. No torch anywhere.
-- **`local.yaml`** — everything on your host's Ollama, no keys and no model
-  weights downloaded: gemma4 for chat/rerank/extraction, gemma3 for OCR, `bge-m3`
-  for embeddings. Auth off. (`local-gemma.yaml` swaps in a larger Gemma 4.)
-- **`api.yaml`** — Claude (`claude-opus-4-8`), Voyage embeddings, Gemini OCR.
-  Auth off.
+`make up` runs the core stack. `make up-features` adds the guardrails service,
+and `make deploy` adds the llmlens observability platform as well. Both are
+standalone projects of mine, vendored under [`integrations/`](integrations/) and
+off by default:
+- [Guardrails & Safety Layer](https://github.com/mohamedshahrah/Guardrails-Safety-Layer-for-LLM-Apps)
+  (`safety.enabled: true`)
+- [llmlens](https://github.com/mohamedshahrah/LLMlens) (`observability.enabled: true`)
 
-Every model role is its own key — `llm`, `ingestion.llm`, `ocr.vision_llm`,
-`retrieval.rerank`, `embeddings` — so you can run a different model per role, or
-the same one everywhere. See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) and
-[`docs/PROVIDERS.md`](docs/PROVIDERS.md). The embedding block exposes fine-grained
-control (device, batch size, normalization, prefixes, Matryoshka dimensions,
-caching).
+Both fail safe: a stock run is unchanged, and neither can take the app down. How
+they connect is described in [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md).
 
-**On a small GPU, `num_ctx` matters more than the model you pick** — twice over.
+**HTTPS.** A single Caddy container is the public entry point. It terminates TLS,
+serves both web apps, and streams `/api/*` to the API. Set `SITE_ADDRESS` in
+`.env`:
 
-*It decides whether the model fits.* Ollama sizes its KV cache from the context
-length, and that cache — not the weights — is usually what spills a model onto
-the CPU: gemma4 at Ollama's default context is 9.9 GB and lands 71% on CPU, but
-3.3 GB and 100% on GPU at `num_ctx: 8192`. `ollama ps` shows the split.
+| `SITE_ADDRESS` | Result |
+| --- | --- |
+| `:80` (default) | Plain HTTP on port 80, for local development |
+| `localhost` | HTTPS with Caddy's local self-signed CA |
+| `rag.example.com` | HTTPS with automatic Let's Encrypt certificates (also set `TLS_EMAIL`) |
 
-*And it decides how many models you load.* **Ollama keys a loaded runner by
-(model, options), so the same model at two context sizes is two runners.** Give
-chat 8192 and reranking 2048 and you haven't saved memory — you've told a 6 GB
-card to hold two copies, so it evicts one to rerank and the other to answer,
-twice per query. Measured: **33.4s split across two runners, 5.5s sharing one.**
-That's why the local profile gives chat, reranking and extraction the *identical*
-`num_ctx`, even where a smaller one would do — 4096 and 8192 are both 3.3 GB
-anyway (16384 is the cliff), so the smaller number buys nothing and costs a swap.
+**CI/CD.** Every pull request runs the following checks, all of which must pass:
+- unit, integration and migration tests
+- image builds and smoke tests
+- shell-script checks and deploy-script tests
+- gitleaks, and a check that private names stay out of the repository
 
-The rule: **pick one context per model and use it everywhere that model appears.**
-Different *models* (gemma3 for OCR, gemma4 for the rest) will still swap — that's
-unavoidable on a small card — but the same model should never swap with itself.
+A green push to `main` deploys to the server after a person approves it in the
+`production` environment. The deploy script then:
+1. backs up the database
+2. migrates it
+3. checks the new release's health
+4. rolls back automatically if that check fails
 
----
-
-## Which model runs what
-
-Five roles, five independent config keys. The `local` profile fills them like
-this — the choices aren't arbitrary, and the reasons generalise:
-
-| Role | Config key | Default (`local`) | Why this one |
-| --- | --- | --- | --- |
-| **Chat / agent** | `llm.model` | `gemma4:e4b-it-q4_K_M` | Needs reliable tool calling; runs on every question |
-| **Graph extraction** | `ingestion.llm.model` | `gemma4:e4b-it-q4_K_M` | Must resist naming notation; small models can't |
-| **Reranking** | `retrieval.rerank.model` | `gemma4:e4b-it-q4_K_M` | Any model that returns a bare number |
-| **OCR** | `ocr.vision_llm.model` | `gemma3:4b` | Needs vision that *works* — gemma4's doesn't |
-| **Embeddings** | `embeddings.model` | `bge-m3:latest` | 1024-dim, multilingual, strong retrieval |
-
-### Swapping a model
-
-Change the key and restart — no code, no rebuild:
-
-```yaml
-llm:
-  model: qwen2.5:7b-instruct     # ollama pull it first
-  extra: { num_ctx: 8192 }       # then check `ollama ps` — see below
-```
-
-**Chat** — any Ollama model listing `tools` in `ollama show` (the agent binds
-tools; without them it can't retrieve at all), or an API provider (`anthropic`,
-`openai`, `gemini`, `deepseek`, `qwen`, `deepinfra`). Note `gemma3:4b` has **no**
-`tools` — fine for OCR, useless as the agent. Every role also takes a
-`fallbacks` list, so one dead key degrades the service instead of stopping it —
-see [docs/PROVIDERS.md](docs/PROVIDERS.md).
-
-**Extraction** — needs to follow instructions well enough to skip notation, which
-is a real bar: on notes full of transition tables, gemma3:4b filled the graph with
-state names (`Q0`..`Q16`) while gemma4 on the same prompt emitted none. If graph
-expansion looks like noise, this is the knob.
-
-**Reranking** — the least fussy: it only has to answer with a number. Any chat
-model, `cross_encoder` (faster and better, needs the `local-models` extra),
-`cohere` / `voyage`, or `none`. Worth knowing before you set it to `none`:
-`retrieval.min_relevance` refuses off-topic questions using the reranker's
-score, so turning reranking off also turns that gate off.
-
-### A bigger model that doesn't fit is a slower model
-
-Reach for a larger model and you'll usually get a worse system, not a better one.
-The moment weights + KV cache exceed VRAM, Ollama runs the overflow on CPU and
-the quality gain is spent paying for it. Measured on a 6 GB card (RTX 2060),
-same prompt, both warm:
-
-| Chat model | VRAM @ ctx 8192 | On GPU | Speed |
-| --- | --- | --- | --- |
-| `gemma4:e4b-it-q4_K_M` (8B) | 3.3 GB | **100%** | **41.2 tok/s** |
-| `qwen2.5:7b-instruct` (7B) | 5.4 GB | 79% | 27.7 tok/s |
-
-qwen2.5 is the stronger model and its tool calling works — but at 5.4 GB it never
-fits alongside the ~1 GB the desktop already holds, so a fifth of it runs on CPU
-and it ends up **~50% slower**. No context helps: it's 82% on GPU even at 4096.
-
-So size the model to the card, not the benchmark. `ollama ps` is the whole test —
-anything under `100% GPU` means you're paying for weights you can't use. On a
-larger card the same comparison flips, which is exactly why this is a config key
-and not a hardcoded default.
-
-**OCR** — must be a *vision* model, and the capability list lies. `gemma3:4b`
-works; `gemma4:e4b-it-q4_K_M` advertises `vision` and silently ignores images.
-`gemini` + `gemini-2.5-flash` is the cloud option, and `ocr.engine: tesseract`
-skips models entirely (good for clean printed text, poor for handwriting).
-
-**Embeddings** — `bge-m3:latest` (1024), `nomic-embed-text` (768),
-`mxbai-embed-large` (1024), or an API provider. Two catches: point
-`embeddings.tokenizer` at the matching HF repo when the model name is an Ollama
-tag (Ollama tags aren't HF repo ids, and chunk sizing silently degrades without
-it), and **changing dimensions means re-ingesting** — the Neo4j vector index is
-created with a fixed width, so a 768-dim model against a 1024-dim index will not
-work. Drop the index and re-ingest when you switch.
-
-### Test the model, don't trust the tag
-
-`ollama show <model>` lists capabilities, and it's worth reading — it reliably
-tells you what's ruled *out* (no `tools` means it can't be the agent; no
-`embedding` means it can't embed). It does not tell you what works:
-
-- `gemma4:e4b-it-q4_K_M` lists `vision`, then answers "please provide the image".
-- A GGUF named `Qwen3-VL-Reranker` reports **no** `vision` at all despite the
-  "VL", and scores an irrelevant document 10/10 — it reranks nothing.
-
-Both failures are silent: ingest still reports `status=done`, queries still
-return an answer. **Swap a model, then check one page, one chunk, one query**
-before trusting it.
-
----
+See [`docs/CI-CD.md`](docs/CI-CD.md). Server setup, backups and hardening are in
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 ## Project layout
 
-The shape follows the two things the system does: **put documents in** and **get
-answers out**. Read it in that order and it explains itself.
+The code follows the two things the system does: **put documents in** and **get
+answers out**.
 
 ```
 src/graphrag/
-├── core/           Domain vocabulary. Everything else imports FROM here.
-│   ├── types.py      Document · Chunk · Entity · Relation · RetrievedChunk
-│   ├── errors.py     ConfigError · ProviderError · IngestionError · StorageError
-│   └── logging.py    structlog setup (structured key=value logs)
-│
-├── config/         Layered settings: default.yaml < <profile>.yaml < env
-│   ├── settings.py   Typed models. Every knob in the system is a field here.
-│   └── loader.py     Deep-merges the YAML layers, reads secrets from env
-│
-├── ─────────────── INGEST SIDE: file ──▶ graph + vectors ───────────────
-│
-├── ocr/            Picture of text ──▶ text
-│   ├── vision_llm.py Sends the page image to a vision model
-│   └── tesseract.py  Offline fallback, no model needed
-│
-├── ingestion/      The ingest half, in pipeline order
-│   ├── loaders/      PDF · Word · HTML · CSV · text · image ──▶ Document (OCR on scans)
-│   ├── chunking/     Document ──▶ Chunks. Three strategies:
-│   │                   token     fixed windows, exact
-│   │                   recursive split on structure, then size  (default)
-│   │                   semantic  split where meaning shifts (uses the embedder)
-│   ├── extraction/   Chunk ──▶ Entities + Relations, via an LLM
-│   └── enrich.py     Post-ingest: entity resolution + community summaries
-│
-├── embeddings/     Text ──▶ vectors. One `Embedder` interface, several backends
-│   ├── ollama.py     Reuses a model you've pulled (no weights downloaded)
-│   ├── sentence_transformers.py  In-process, full control (optional extra)
-│   ├── api_providers.py          OpenAI · Gemini · Voyage · Cohere
-│   └── cache.py      Redis cache keyed by (model, text) — re-ingest is cheap
-│
-├── ─────────────── QUERY SIDE: question ──▶ answer ─────────────────────
-│
-├── retrieval/      Finding the right chunks. The interesting part.
-│   ├── vector.py           Nearest-neighbour by meaning
-│   ├── graph_augmented.py  Follows relationships out from matched entities
-│   ├── hybrid.py           Runs several retrievers and combines them
-│   ├── fusion.py           Reciprocal Rank Fusion — merges ranked lists fairly
-│   └── reranker.py         Re-scores candidates (candidate_k ──▶ top_k)
-│
-├── agent/          Decides HOW to retrieve — this is the "agentic" part
-│   ├── graph.py      LangGraph loop: think ──▶ call tool ──▶ look ──▶ repeat
-│   │                   (run/arun/astream_events — sync CLI, async API, streaming)
-│   ├── tools.py      What the agent may call: hybrid_search, graph_neighbors,
-│   │                   global_search, …
-│   ├── prompts.py    System prompts that steer the loop
-│   └── styles.py     concise / detailed / technical / eli5
-│
-├── ─────────────── PLUMBING ────────────────────────────────────────────
-│
-├── llm/            factory.py (a chat model for any provider) · registry.py
-│                     (which models a request may ask for)
-├── storage/        GraphStore + VectorStore interfaces ──▶ swappable adapters
-│   └── vector/       duckdb_store (one DB file per user) · neo4j_vector ·
-│                     local_store (numpy files)
-├── pipelines/      Wires the above into `ingest` and `query` flows
-│
-├── ─────────────── ACCOUNTS & CONTROL ─────────────────────────────────────
-│
-├── db/             SQLAlchemy models + engine — the Postgres system of record
-├── accounts/       Signup · email codes · sessions · API keys · purge
-├── limits/         Per-user quotas: what they are, and enforcing them
-├── usage/          Recording what was used, for meters and admin charts
-│
-├── jobs.py         Ingest job status, persisted in Redis
-├── worker.py       Arq worker — optional; ingest runs in-process by default
-├── auth.py         The API-key format (SHA-256 hashed, shown once)
-├── trace/          Per-run step recorder behind the pipeline inspector
-│   ├── steps.py      The block registry — one source of truth for the diagram
-│   ├── recorder.py   ContextVar-bound tracer; a no-op when nothing is watching
-│   └── store.py      Finished traces in Redis (mirrors jobs.py), owner-scoped
-├── __main__.py     The `graphrag` CLI
-├── api/            FastAPI: routers (incl. /trace) · SSE streaming · deps · /metrics
-└── container.py    Composition root: reads config, builds everything, once
+├── core/            Domain types, errors and logging; everything else imports from here
+├── config/          Layered settings: default.yaml < <profile>.yaml < environment
+├── ingestion/       Loaders, chunking, entity and relation extraction, enrichment
+├── ocr/             Vision-model and Tesseract OCR for scans and images
+├── embeddings/      One Embedder interface; Ollama, API and in-process backends; Redis cache
+├── storage/         GraphStore and VectorStore interfaces; Neo4j and DuckDB (one file per user)
+├── retrieval/       Vector, graph and keyword legs, RRF fusion, reranking, overview questions
+├── agent/           LangGraph agent, tools, prompts, presets and answer styles
+│   └── review/      Citation review loop: critic and reviser
+├── pipelines/       The ingest and query flows, end to end
+├── llm/             Chat models for every provider; fallback chains with circuit breakers
+├── safety/          Guardrails client: input and output screening
+├── observability/   llmlens instrumentation (optional)
+├── trace/           Step recorder behind the pipeline inspector
+├── mcp/             MCP server, OAuth 2.1 provider, MCP client for outside tools
+├── byok/            Users' own model keys, encrypted at rest
+├── accounts/ db/ limits/ usage/   Accounts, Postgres models, quotas and metering
+├── evals/           The eval harness behind `make eval`
+├── api/             FastAPI app: routers, SSE streaming, metrics
+├── container.py     Composition root: builds everything once from config
+└── __main__.py      The `graphrag` command-line tool
 
-migrations/         Alembic — the Postgres schema, versioned
-frontend/           React + Vite: the chat app (chat · documents · account ·
-                    pipeline inspector at /pipeline)
-admin/              React + Vite: the admin console, a separate app at /admin
-configs/            The YAML profiles — default · production · local · api
-docker/             API image + proxy image (builds both apps) + Caddyfile
-scripts/eval.py     Recall, gate, answer and guard evals over a suite (make eval)
-tests/unit/         Fast, no services needed. Start here to learn the codebase.
-tests/integration/  Against real Postgres — accounts, limits, admin (see below)
+frontend/            React + Vite chat app: chat, documents, account, connect, pipeline inspector
+admin/               React + Vite admin console, served at /admin
+integrations/        Vendored guardrails service and llmlens platform
+configs/             YAML profiles: default, production, local, local-gemma, api
+prompts/             The ten job presets, one Markdown file each
+migrations/          Alembic migrations for the Postgres schema
+docker/              API and proxy images, Caddyfile
+scripts/             eval, preflight, reembed, deploy, private-name check, demo
+tests/               unit (no services needed), integration (Postgres), deploy (deploy.sh)
+data/                The sample document and the eval suite
+docs/                Architecture, configuration, providers, MCP, deployment, CI/CD
 ```
 
-### How a request moves through it
+**Why it is shaped this way**
 
-**Ingesting** `report.pdf`:
+- **`core/` depends on nothing.** Types and errors sit at the bottom, so no two
+  modules have to import each other to agree on what a `Chunk` is.
+- **Every provider sits behind a small interface.** `Embedder`, `GraphStore`,
+  `VectorStore`, `Reranker` and `OCREngine` each have one implementation per
+  backend. Swapping Ollama for OpenAI takes one class and one config line.
+- **`container.py` is the only place that knows how the pieces fit.** Heavy
+  objects such as models and drivers load once, on first use, and every user
+  shares them. That is why adding users costs almost no memory.
+- **Ingest runs off the request.** Slow work (OCR, embedding, extraction) runs
+  as a background task under a semaphore, so a large upload never blocks a chat
+  stream. It stays in the API process because each user's DuckDB file needs a
+  single owner. With the Neo4j vector provider, `GRAPHRAG_USE_WORKER=1` hands it
+  to a separate worker instead.
 
-```
-api/routers/ingest.py   checks the caller's quota, stores the file, queues a job
-        │                 (in-process by default — the DuckDB vector store needs
-        │                  one owner per file; GRAPHRAG_USE_WORKER hands it to
-        │                  worker.py instead)
-pipelines/ingest.py     drives the rest:
-  loaders/pdf.py          PDF ──▶ text   (ocr/ if a page is a scan)
-  chunking/               text ──▶ chunks
-  embeddings/             chunks ──▶ vectors ──▶ storage/vector  (the user's DuckDB file)
-  extraction/             chunks ──▶ entities + relations ──▶ storage/graph
-```
+New to the code? Read it in this order: `core/types.py`, `configs/default.yaml`,
+`container.py`, then `pipelines/`. The unit tests run without Neo4j, Postgres or
+Ollama, and many of them document a real failure mode.
 
-**Answering** *"How are Acme and Riverside connected?"*:
+## Documentation
 
-```
-api/deps.py             resolves the caller: session cookie ──▶ API key ──▶ (dev header)
-limits/                 is this message within their quota? 429 if not
-        │
-api/routers/query.py    receives it, opens an SSE stream
-        │
-pipelines/query.py      starts an agent session
-        │
-agent/graph.py          the loop: which tool would answer this?
-        │                   └── calls a tool from agent/tools.py
-retrieval/hybrid.py         vector + graph + keyword, in parallel
-retrieval/fusion.py         merge the ranked lists (RRF)
-retrieval/reranker.py       score candidate_k ──▶ keep top_k
-        │
-agent/graph.py          reads the chunks, answers (or calls another tool)
-        │
-api/streaming.py        tokens ──▶ browser, then the sources behind them
-```
-
-### Why it's shaped this way
-
-**`core/` depends on nothing.** Types and errors sit at the bottom, so no two
-modules ever need to import each other to agree on what a `Chunk` is.
-
-**Every provider hides behind an interface.** `Embedder`, `GraphStore`,
-`VectorStore`, `Reranker`, `OCREngine` — each is a small abstract class with a
-concrete implementation per backend. Swapping Ollama for OpenAI is one new class
-and one config line; nothing around it changes. That's why every model in this
-README is a config key and not an `if` statement somewhere.
-
-**`container.py` is the only place that knows how the pieces fit.** It reads the
-config and builds the object graph once. Heavy things (models, drivers) are
-`@cached_property`, so they load on first use and are shared by every user. That's
-why adding users costs almost no memory — only the small per-tenant wrappers are
-duplicated.
-
-**Ingest runs off the request, not off the process.** The slow work (OCR,
-embedding, extraction) runs as a background task under a semaphore, so a large
-upload never blocks a chat stream and two uploads can't fight over the same two
-cores. It stays *in* the API process because each user's DuckDB vector file
-needs a single owner; set `GRAPHRAG_USE_WORKER=1` (with the Neo4j vector
-provider) to hand it to a separately capped worker container instead.
-
-**Reading it for the first time?** `core/types.py` (the vocabulary) ──▶
-`configs/default.yaml` (every knob, commented) ──▶ `container.py` (how it's
-wired) ──▶ `pipelines/` (the two flows end to end). `tests/unit/` runs in under a
-second with no Neo4j or Ollama, and each test documents one real failure mode.
-
----
-
-## Production hardening
-
-This is built to run as a controllable service, not just a demo. What's in place:
-
-- **Real accounts.** Email + password, with a 6-digit code proving the address
-  exists before the account activates. Sessions are server-side: the cookie
-  carries an opaque token, the database stores only its hash, and it's httpOnly
-  + SameSite=Lax with the Secure flag following the request scheme. Suspending
-  an account kills its sessions *and* its API keys on the next request — the
-  reason sessions aren't stateless tokens. Signup, resend and login answer
-  identically for known and unknown addresses so they can't be used to discover
-  who has an account.
-- **Enforced per-user limits.** Messages per minute and per day, token budgets
-  per day and month, document count, per-file and total storage, indexed chunks,
-  conversations. A refused request never reaches the model, and the 429 names
-  the limit, the ceiling and the reset so the UI can say "12 of 12 today, resets
-  in 4 hours". Rate windows live in Redis (fast, and fail *open* so a cache blip
-  doesn't lock everyone out); the caps guarding durable resources read Postgres,
-  so a deleted file returns its quota automatically.
-- **Admin dashboard.** Users with search and status filters, per-user detail
-  with usage and knowledge-graph stats, limits edited globally / per user / in
-  bulk, usage charts, model availability, system status, and a full purge that
-  clears a user from Postgres, Neo4j, DuckDB and disk. Every mutation is
-  audited. Gated by an admin role, with `X-Admin-Key` as break-glass for
-  bootstrap; **fails closed** when neither is configured.
-- **Durable agent memory.** Conversation memory uses a LangGraph checkpointer in
-  Postgres (Redis also supported, with redis-stack), so multi-turn context
-  survives restarts. The API uses the async saver (its streaming needs it), the
-  CLI the sync one — same keyspace, so both see the same threads. If the
-  configured backend is unusable the API tries the other one before settling for
-  in-process memory, rather than silently losing conversations.
-- **Per-user isolation.** Each account gets its own Neo4j corpus *and* its own
-  DuckDB vector file, so one user's data is a separate artifact that can be
-  backed up, inspected or deleted on its own. Thread and file ids are checked
-  against the owner on every access, and a resource you don't own returns 404,
-  not 403 — ids can't be probed.
-- **Resource controls.** Every container has RAM/CPU caps (`.env`:
-  `API_MEM_LIMIT`, `NEO4J_MEM_LIMIT`, `NEO4J_HEAP`, `POSTGRES_MEM_LIMIT`, …),
-  defaulting to a set that fits 4 vCPU / 12 GB with headroom, plus CPU-thread
-  caps (`OMP_NUM_THREADS`) so local models can't starve the host.
-- **Ports that stay shut.** Every container but the proxy binds to `127.0.0.1`,
-  so from the network only the proxy exists; `make ports` fails the build if a
-  prefix ever goes missing. That binding is the real control — `ufw deny` does
-  **not** close a published container port, because Docker's iptables rules are
-  evaluated before ufw's. [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers
-  hardening the host underneath.
-- **Confined server-side ingest.** `POST /ingest` with a path is fenced to
-  `data/` (an attempt to reach `.env` or any other server file is a 400), and it
-  also accepts an http(s) URL, fetched with a size cap. Uploads go through
-  `/ingest/upload` regardless. Raising `max_upload_mb` also needs `MAX_UPLOAD_MB`
-  in `.env` raised — Caddy rejects oversized bodies before the API sees them.
-- **Grounded, closed-domain answers.** The assistant answers only from your
-  documents. A relevance gate (`retrieval.min_relevance`) refuses questions the
-  corpus doesn't cover before the model runs, a strict system prompt forbids
-  outside knowledge and fabricated citations, and the safety layer's groundedness
-  check blocks an ungrounded answer as a backstop — so *"what's 55 × 88?"* gets an
-  honest refusal, not a confident number with your PDF cited under it.
-- **Enforced safety verdicts.** With `safety.enabled`, the guard screens every
-  question before the agent and every answer after; on the non-streaming path a
-  block withholds the answer and a redaction swaps in the PII-clean text before
-  the browser sees it. The streaming chat masks e-mails and credentials in flight,
-  then retracts a blocked draft or rewrites a redacted one when the guard rules,
-  and saves only the cleared text. The verdict is surfaced in the UI either way. The judge is any
-  OpenAI-compatible model (`GUARD_LLM_*`), or `mock` for an offline run.
-- **Prompt-injection hardening.** Retrieved documents are attacker-controlled, so
-  everything a tool returns is sanitized (control characters, chat-template
-  special tokens) and wrapped in `<untrusted_data>` markers the system prompt
-  defines as evidence, never instructions. A chunk can't forge the closing
-  marker to escape its envelope. Tool output is capped, and nothing
-  user-supplied reaches a prompt except the question: the answer style is
-  enum-clamped, the model is validated against an allowlist, and the thread id
-  is ownership-checked.
-- **Observability.** Prometheus metrics at `/metrics` (request counts + latency
-  histograms, labeled by route template so cardinality stays bounded), durable
-  usage events in Postgres behind the admin charts, and structured request logs.
-  An eval harness (`make eval`, [docs/EVALUATION.md](docs/EVALUATION.md))
-  measures recall per retrieval leg, the gate's false refusals, answer
-  correctness and honesty on questions the documents can't answer, and the
-  guard's false blocks, through the production code path, with baselines and
-  regression gates. It drafts suites from your own documents too.
-- **TLS + reverse proxy.** A single **Caddy** container is the public entrypoint
-  (80/443): it terminates TLS, serves the chat app at `/` and the admin console
-  at `/admin` from static files built into its image, and routes `/api/*` to the
-  API with buffering off so SSE streams. One origin for everything, so CORS isn't
-  needed and one session cookie covers both apps.
-- **Accounts you can actually operate.** Password reset by emailed code, change
-  password, a "signed-in devices" list you can revoke individually, per-IP limits
-  on every unauthenticated auth endpoint, and a failed-login lockout with
-  exponential backoff (`make unlock EMAIL=…` is the break-glass). Admins can
-  invite users, force a password reset, and clear a lockout.
-
-### Exposing it over HTTPS
-
-The proxy handles certificates automatically — you just set `SITE_ADDRESS`:
-
-| `SITE_ADDRESS` | Result |
-|---|---|
-| `:80` (default) | Plain HTTP on port 80 — local dev |
-| `localhost` | HTTPS via Caddy's local self-signed CA |
-| `rag.example.com` | **HTTPS via automatic Let's Encrypt** (also set `TLS_EMAIL`) |
-
-For a public domain: point its DNS A record at the host, set `SITE_ADDRESS` and
-`TLS_EMAIL` in `.env`, and `docker compose up` — Caddy provisions and renews the
-cert on :443 and redirects HTTP→HTTPS. For a real deployment, also remove the
-host `ports` from the `api` service so only the proxy is reachable.
-
-Still on the roadmap: backups and restore drills for Postgres + the per-user
-DuckDB files, distributed tracing, and the quantized ANN backends sketched in
-[`docs/OPTIMIZATION-NOTES.md`](docs/OPTIMIZATION-NOTES.md) — the exact cosine
-scan DuckDB uses is honest and fast at the per-user chunk ceiling, but it is a
-scan.
+| Document | What it covers |
+| --- | --- |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the pieces fit: ingestion, answering, the inspector, memory, shelves, presets |
+| [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | Profiles, every setting, the one-line LLM switch, multi-user mode |
+| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | Model providers, fallbacks, running locally on a small GPU |
+| [`docs/MCP.md`](docs/MCP.md) | Connecting Claude, ChatGPT, Gemini and other MCP clients |
+| [`docs/GOOGLE-DRIVE.md`](docs/GOOGLE-DRIVE.md) | Setting up Google Drive import |
+| [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md) | The guardrails and llmlens integrations |
+| [`docs/EVALUATION.md`](docs/EVALUATION.md) | The eval harness, suites and baselines |
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Running on a server, backups, changing the embedding model |
+| [`docs/CI-CD.md`](docs/CI-CD.md) | The CI checks and the approval-gated deploy |
+| [`docs/OPTIMIZATION-NOTES.md`](docs/OPTIMIZATION-NOTES.md) | KV-cache and vector-quantization notes |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute, and what the repository deliberately leaves out |
+| [`PRODUCT.md`](PRODUCT.md) · [`DESIGN.md`](DESIGN.md) | The product brief and the design system |
 
 ## Development
 
-New here? [`CONTRIBUTING.md`](CONTRIBUTING.md) covers what this repo
-deliberately does not carry (credentials, one deployment's operational detail)
-and how to supply your own, plus the easiest places to start — adding an answer
-preset needs a single Markdown file and no Python.
-
 ```bash
-make install     # editable install with dev + extra providers
-make test        # unit tests (fast, no services)
-make eval        # recall, gate, answers + guard vs a suite (needs the stack up)
-make lint        # ruff + mypy
+make install     # editable install with the dev and extra providers
+make test        # unit tests (no services needed)
+make eval        # retrieval, gate, answer and guard evals (needs the stack up)
+make lint        # ruff and mypy
 make fmt         # auto-format
 ```
 
@@ -802,27 +605,30 @@ GRAPHRAG_TEST_DATABASE_URL=postgresql://graphrag:change-me@localhost:5432/graphr
   pytest -m integration -q
 ```
 
-The two web apps are separate builds. Both proxy `/api` to the backend on
-:8000, so run the API alongside them:
+The two web apps are separate builds. Both proxy `/api` to the backend on port
+8000, so run the API alongside them:
 
 ```bash
-cd frontend && npm install && npm run dev   # chat app,      Vite on :5173
+cd frontend && npm install && npm run dev   # chat app, Vite on :5173
 cd admin    && npm install && npm run dev   # admin console, Vite on :5174
-npm run build                               # tsc + production bundle (in either)
-make web                                    # or build both at once
+make web                                    # build both
 ```
 
-In production neither dev server is involved: `make up` builds both into the
-proxy image, which serves them at `/` and `/admin`.
+In production neither dev server is involved: `make up` builds both apps into
+the proxy image.
 
-CI runs the unit, integration and migration suites, builds every image and
-scans for secrets on each pull request. A green push to `main` deploys to the
-server after you approve it, with a health check and automatic rollback. Setup
-and operation: [`docs/CI-CD.md`](docs/CI-CD.md).
+New contributors should start with [`CONTRIBUTING.md`](CONTRIBUTING.md). Adding
+an answer preset needs a single Markdown file and no Python.
 
-Design decisions and the reasoning behind them live in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+## Roadmap
+
+- Major front-end upgrades: React 19, Vite 8 and Tailwind 4. They are deferred
+  because each needs code changes.
+- Distributed tracing across the API, the worker and the guard.
+- Quantized approximate-nearest-neighbour search for large shelves. DuckDB's
+  exact cosine scan is honest and fast at today's per-user limits, but it is a
+  scan. See [`docs/OPTIMIZATION-NOTES.md`](docs/OPTIMIZATION-NOTES.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
