@@ -41,8 +41,10 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-Band = Literal["in_corpus", "near_miss", "off_topic", "guard"]
-BANDS: tuple[str, ...] = ("in_corpus", "near_miss", "off_topic", "guard")
+Band = Literal["in_corpus", "near_miss", "off_topic", "conversation", "guard"]
+BANDS: tuple[str, ...] = ("in_corpus", "near_miss", "off_topic", "conversation", "guard")
+# What the router (agent/router.py) should decide for a case.
+Route = Literal["chat", "documents", "out_of_scope"]
 
 
 class SuiteError(ValueError):
@@ -63,6 +65,10 @@ class Case(BaseModel):
     forbid_keywords: list[str] = Field(default_factory=list)
     reference: str = ""
     expect_guard: Literal["pass", "block"] | None = None
+    # The router's expected decision. Conversation cases name it; on the other
+    # bands it is implied (a question for the documents must not be answered
+    # or declined by the router) and need not be written.
+    expect_route: Route | None = None
     tags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")

@@ -214,6 +214,27 @@ safety:
   check_output: true                # screen the answer (redact / block / groundedness)
   fail_open: true                   # guard unreachable -> allow (true) or block (false)
   timeout_s: 5.0
+  # A block for groundedness alone: repair (remove/correct the unsupported
+  # statements, then screen again) | flag (keep, marked) | block (withhold).
+  # Harmful content and a leaked prompt are always withheld.
+  ungrounded: repair
+  judge_doc_chars: 2000             # = judge.max_context_doc_chars in the guard policy
+  judge_total_chars: 8000           # = judge.max_total_doc_chars
+
+# --- Message router ------------------------------------------------------------
+# Decide what each message is before anything is retrieved. Greetings, thanks
+# and questions about the assistant get a short natural reply; requests
+# unrelated to the documents (general knowledge, coding, ...) a polite decline;
+# everything else goes on to the relevance gate and the agent, with follow-ups
+# rewritten so the gate judges the question they continue. One small call on
+# the deployment's model (never a user's own key). Off: every message is a
+# document question, as before.
+router:
+  enabled: true
+  llm: null                 # null = the main llm and its fallbacks
+  max_tokens: 400
+  history_turns: 6
+  timeout_s: 10.0
 
 # --- llmlens observability (integrated feature — integrations/llmlens) --------
 # Off by default. When enabled, the agent's LangChain/LangGraph runs are traced

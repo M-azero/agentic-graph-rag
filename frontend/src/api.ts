@@ -22,7 +22,7 @@ export interface Source {
 }
 
 export interface SafetyInfo {
-  action: string; // "block" | "flag" | "redacted"
+  action: string; // "block" | "flag" | "redacted" | "repaired"
   stage: string; // "input" | "output"
   reasons: string[];
 }
@@ -663,7 +663,8 @@ export interface LiveFinal {
   answer: string;
   sources: Source[];
   safety: SafetyInfo | null;
-  /** ok | flagged | refused | off_topic | blocked | redacted */
+  /** ok | flagged | refused | off_topic | blocked | redacted | repaired
+   *  | chat | declined (the last two: the router replied, nothing retrieved) */
   outcome: string;
   /** The run in the pipeline inspector, when tracing is on. */
   trace_id: string | null;

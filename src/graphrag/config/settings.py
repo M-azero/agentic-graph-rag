@@ -7,6 +7,7 @@ service URLs from the environment (`.env`), keeping credentials out of the YAML.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -408,6 +409,40 @@ class SafetyCfg(BaseModel):
     # Guard unreachable/slow: fail_open=true keeps answering (allow), false refuses.
     fail_open: bool = True
     timeout_s: float = 5.0
+    # What a block for groundedness ALONE does. Every other block (harm, a
+    # leaked prompt) still withholds the answer.
+    #   repair  one pass removes or corrects the statements the judge listed,
+    #           and the corrected answer is screened again (agent/review/repair.py)
+    #   flag    keep the answer, marked for the reader to check
+    #   block   withhold it (the behaviour before repair existed)
+    ungrounded: Literal["repair", "flag", "block"] = "repair"
+    # The judge's own reading limits (`judge.max_context_doc_chars` and
+    # `max_total_doc_chars` in the guard's policy). Evidence is cut to fit them
+    # here, so the budget goes to what the answer cites instead of being
+    # truncated blindly on the other side.
+    judge_doc_chars: int = Field(default=2000, ge=200)
+    judge_total_chars: int = Field(default=8000, ge=200)
+
+
+class RouterCfg(BaseModel):
+    """Decide what kind of message arrived before anything is retrieved.
+
+    `chat` (greetings, thanks, questions about the assistant) and
+    `out_of_scope` (general knowledge, coding, anything unrelated to the
+    documents) are answered by the router's own short reply; `documents` goes
+    on to the relevance gate and the agent. Off, every message is a document
+    question, as before. See `agent/router.py`.
+    """
+
+    enabled: bool = False
+    # The model that routes. None: the main `llm` (with its fallbacks), at
+    # temperature 0 and the small token budget below.
+    llm: LLMCfg | None = None
+    max_tokens: int = 400
+    # Recent turns the router reads, so "and the second one?" is understood as
+    # the follow-up it is.
+    history_turns: int = 6
+    timeout_s: float = 10.0
 
 
 class ObservabilityCfg(BaseModel):
@@ -558,6 +593,7 @@ class Settings(BaseModel):
     api: APICfg = Field(default_factory=APICfg)
     # --- integrated feature projects (both off by default) ---
     safety: SafetyCfg = Field(default_factory=SafetyCfg)
+    router: RouterCfg = Field(default_factory=RouterCfg)
     observability: ObservabilityCfg = Field(default_factory=ObservabilityCfg)
     trace: TraceCfg = Field(default_factory=TraceCfg)
     byok: ByokCfg = Field(default_factory=ByokCfg)

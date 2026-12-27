@@ -43,6 +43,7 @@ class StepSpec:
 # -- query ---------------------------------------------------------------------
 
 GUARD_INPUT = "guard.input"
+ROUTE = "route"
 GATE_PROBE = "gate.probe"
 AGENT_RUN = "agent.run"
 TOOL_CALL = "tool.call"
@@ -53,6 +54,7 @@ RETRIEVAL_FUSE = "retrieval.fuse"
 RETRIEVAL_RERANK = "retrieval.rerank"
 CHECK_CITATIONS = "check.citations"
 GUARD_OUTPUT = "guard.output"
+ANSWER_REPAIR = "answer.repair"
 BILLING = "billing"
 
 # -- review --------------------------------------------------------------------
@@ -87,6 +89,14 @@ _SPECS: tuple[StepSpec, ...] = (
         "src/graphrag/safety/guardrails.py",
         "Screens the question before a token is spent: prompt injection, "
         "jailbreak, off-topic, pasted secrets.",
+        optional=True,
+    ),
+    StepSpec(
+        ROUTE, "Router", "gate", QUERY,
+        "src/graphrag/agent/router.py",
+        "Decides what kind of message this is: small talk and requests "
+        "unrelated to the documents get a short reply here; questions for the "
+        "documents go on, follow-ups rewritten to stand on their own.",
         optional=True,
     ),
     StepSpec(
@@ -154,6 +164,14 @@ _SPECS: tuple[StepSpec, ...] = (
         "src/graphrag/safety/guardrails.py",
         "PII and secret redaction, groundedness, system-prompt leak. Can block "
         "or rewrite the answer before it reaches the browser.",
+        optional=True,
+    ),
+    StepSpec(
+        ANSWER_REPAIR, "Grounding repair", "llm", QUERY,
+        "src/graphrag/agent/review/repair.py",
+        "Only after a block for groundedness alone: removes or corrects the "
+        "statements the judge found unsupported, then the output guard screens "
+        "the corrected answer again.",
         optional=True,
     ),
     StepSpec(
@@ -289,6 +307,8 @@ NAMES = frozenset(SPECS)
 EDGES: dict[str, tuple[tuple[str, str], ...]] = {
     QUERY: (
         (GUARD_INPUT, GATE_PROBE),
+        (ROUTE, GATE_PROBE),
+        (ROUTE, GUARD_OUTPUT),
         (GATE_PROBE, AGENT_RUN),
         (AGENT_RUN, TOOL_CALL),
         (TOOL_CALL, RETRIEVAL_VECTOR),
@@ -301,6 +321,8 @@ EDGES: dict[str, tuple[tuple[str, str], ...]] = {
         (RETRIEVAL_RERANK, AGENT_RUN),
         (AGENT_RUN, CHECK_CITATIONS),
         (CHECK_CITATIONS, GUARD_OUTPUT),
+        (GUARD_OUTPUT, ANSWER_REPAIR),
+        (ANSWER_REPAIR, BILLING),
         (GUARD_OUTPUT, BILLING),
     ),
     REVIEW: (

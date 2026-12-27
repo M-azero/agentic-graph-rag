@@ -152,6 +152,25 @@ graph-augmented retrieval follows relationships out from matched entities;
 `rerank` picks the reranker (`ollama` / any chat model, `cross_encoder` local, or
 `cohere` / `voyage`). See [`PROVIDERS.md`](PROVIDERS.md) for the trade-offs.
 
+## Conversation and scope (`router`, `safety.ungrounded`)
+
+The assistant should talk normally without becoming an open chatbot. Three
+settings decide how it does that:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `router.enabled` | `true` | Classifies each message before retrieval. Small talk gets a short reply. A request the router calls unrelated gets a polite decline if the relevance probe finds nothing either; if the documents match it, it is answered. Everything else goes on to the gate and the agent. Off: every message is a document question. |
+| `router.llm` | `null` | The routing model. `null` uses the main `llm` and its fallbacks, at temperature 0. It always runs on the deployment's keys, never a user's own. |
+| `router.history_turns` | `6` | How many recent turns the router reads, so a follow-up is understood. |
+| `router.max_tokens` · `router.timeout_s` | `400` · `10` | The reply budget, and when to give up and treat the message as a document question. |
+| `retrieval.min_relevance` | `0.5` in production | The relevance gate for document questions: a question whose best passage scores below this is refused as not covered. |
+| `safety.ungrounded` | `repair` | What a groundedness block alone does: `repair` corrects the unsupported statements and screens the answer again, `flag` keeps it marked, `block` withholds it. Harmful content and a leaked prompt are always withheld. |
+| `safety.judge_doc_chars` · `judge_total_chars` | `2000` · `8000` | The guard judge's reading limits. They must equal `judge.max_context_doc_chars` and `max_total_doc_chars` in the guard's policy. |
+
+The router adds one short model call to each message. On a first message it runs
+alongside the guard and the gate's probe, so it adds no waiting. On a follow-up,
+the probe waits for the router's standalone rewrite.
+
 ## Authentication (`auth`)
 
 Off by default (dev). Turn on with `auth.enabled: true`:

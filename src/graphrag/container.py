@@ -304,6 +304,23 @@ class Container:
         )
 
     @cached_property
+    def router_llm(self):
+        """The model that routes each message (`agent/router.py`), or None when
+        the router is off. Its own chain rather than `llm` itself: the same
+        model and fallbacks, but deterministic (temperature 0) and with a small
+        token budget, because its whole reply is one short JSON object."""
+        cfg = self.settings.router
+        if not cfg.enabled:
+            return None
+        base = cfg.llm or self.settings.llm
+        return build_chat_chain(
+            base.provider, base.model, self.secrets,
+            fallbacks=base.fallbacks,
+            temperature=0.0, max_tokens=cfg.max_tokens, extra=base.extra,
+            **self._failover(),
+        )
+
+    @cached_property
     def ocr(self):
         if not self.settings.ocr.enabled:
             return None

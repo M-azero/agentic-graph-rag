@@ -17,8 +17,17 @@ ChatGPT and Gemini.
 
 ## News
 
-What changed in the last two months, one entry per commit, newest first.
+What changed in the last two months, one entry per change, newest first.
 
+- **27 Dec 2026 · Talks normally, stays on your documents**
+  ([#30](https://github.com/M-azero/agentic-graph-rag/pull/30))\
+  Greetings, thanks and follow-up questions get a natural reply instead of a
+  refusal, and a request with nothing to do with the documents gets a polite no
+  that suggests what to ask. A router reads each message first, and a decline
+  needs the search to agree. Overview questions such as "what are the files
+  about?" are answered again: the guard now sees the evidence it was missing,
+  and statements it can't verify are corrected instead of the whole answer being
+  withheld. This README was rewritten in the same change.
 - **27 Dec 2026 · Security fixes for all three web apps**
   ([`e196321`](https://github.com/M-azero/agentic-graph-rag/commit/e196321))\
   Cleared all 45 Dependabot alerts: Vite 6.4.6 in the chat app, the admin console
@@ -142,7 +151,12 @@ retrieval is a decision, not a fixed pipeline.
   community summaries for questions about the whole collection.
 - Every claim cites a passage. A review loop checks the citations and revises
   unsupported claims before the answer is final.
-- A relevance gate refuses off-topic questions before any model runs.
+- It talks like a person but stays on your documents. Greetings, thanks and
+  follow-ups get a natural reply. A request with nothing to do with the
+  documents gets a polite no and a suggestion of what to ask, never an answer
+  from outside knowledge.
+- A relevance gate refuses questions the documents don't cover before the agent
+  runs.
 - Four answer styles (concise, detailed, technical, ELI5) and ten job presets:
   Study, Finance, Legal, Research, Medical, Code, Business, Writing, Teaching and
   Summarize.
@@ -160,7 +174,9 @@ retrieval is a decision, not a fixed pipeline.
 - Optional guardrails screen each question before the agent runs: prompt
   injection, jailbreaks, off-topic requests and pasted secrets.
 - They screen each answer after it: PII and secret redaction, groundedness, and
-  leaks of the system prompt.
+  leaks of the system prompt. Statements the documents don't support are
+  corrected against the evidence and checked again, instead of the whole answer
+  being withheld.
 - Retrieved text is treated as untrusted data. It is sanitised and fenced, so a
   document can't give the agent instructions.
 
@@ -189,9 +205,11 @@ retrieval is a decision, not a fixed pipeline.
 
 ```mermaid
 flowchart LR
-    Q(["Question"]) --> S{"Input guard and<br/>relevance gate<br/>(in parallel)"}
-    S -->|"off-topic or unsafe"| N(["Honest refusal"])
-    S -->|"passes"| A["Agent<br/>(LangGraph)"]
+    Q(["Message"]) --> S{"Input guard, router<br/>and relevance gate<br/>(in parallel)"}
+    S -->|"small talk"| T(["Friendly reply"])
+    S -->|"unrelated and<br/>no match"| D(["Polite decline"])
+    S -->|"unsafe or<br/>not covered"| N(["Honest refusal"])
+    S -->|"a question for<br/>the documents"| A["Agent<br/>(LangGraph)"]
     A -->|"tool call"| H["Hybrid retrieval"]
     H --> V["Vector"]
     H --> G["Graph"]
@@ -203,18 +221,24 @@ flowchart LR
     R -->|"cited passages"| A
     A --> C["Citation review"]
     C --> O["Output guard"]
-    O --> Ans(["Answer with sources"])
+    O -->|"unsupported<br/>statements"| P["Grounding repair"]
+    P --> Ans(["Answer with sources"])
+    O --> Ans
 ```
 
-1. The input guard and the relevance gate run at the same time.
+1. The input guard, the router and the relevance gate run at the same time.
+   The router answers small talk itself. It declines a request it judges
+   unrelated only when the gate finds nothing for it either, and it rewrites a
+   follow-up ("and the second one?") into a question the gate can search for.
 2. The agent calls tools: `hybrid_search`, `vector_search`, `fulltext_search`,
    `graph_neighbors`, `expand_subgraph`, `get_entity`, `read_around`, `compare`
    and `global_search`.
 3. Hybrid retrieval runs its three legs concurrently, fuses the results, and
    reranks them.
 4. A review loop checks each citation against its passage.
-5. The output guard redacts PII and secrets, and blocks an answer the documents
-   don't support.
+5. The output guard redacts PII and secrets, and withholds harmful content or a
+   leaked prompt. Statements the documents don't support are corrected against
+   the evidence and the answer is checked again.
 
 Chat streams the answer token by token. If the guard rules against a streamed
 draft, it retracts or rewrites it on screen, and only cleared text is saved.
@@ -251,6 +275,16 @@ passage, so they bypass the threshold and are answered from community
 summaries. An empty shelf is still refused. On top of the gate, the system
 prompt forbids outside knowledge and invented citations, and the guard's
 groundedness check is the final backstop.
+
+**Talks normally, stays on topic.** A small router call reads each message
+with the recent conversation before anything is retrieved. "Hi" and "thanks"
+get a short reply instead of a refusal, and a request for a poem or for code
+gets a polite decline that suggests what the documents can answer. The router
+only reads a short profile of the shelf, so it never declines on its own: when
+the search finds a match, the question goes to the documents. Run over the
+eval suite with the deployment's model, it sent all 29 answerable questions to
+the documents and declined all 8 unrelated ones. Set `router.enabled: false` to
+send every message to the documents.
 
 **See every step.** The pipeline inspector (`/pipeline` in the web app) draws
 the answering, ingestion and review pipelines, and lights up each step as a real
