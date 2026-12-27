@@ -1,6 +1,11 @@
 # Weekly update pull requests, grouped so a week costs one PR per area. CI
 # tests each one like any other change; nothing merges by itself.
 #
+# Major versions of the web apps' packages are skipped. Each one so far has
+# needed code changes (Vite 8, Tailwind 4, React 19), so its pull request
+# could only fail: upgrade those by hand, on a branch. Dependabot alerts still
+# list a vulnerable version, whatever this file says.
+#
 # Python is not listed: pyproject.toml sets floors, not pins, so every build
 # already resolves the newest allowed release, and version PRs would only
 # raise floors. Dependabot security updates (repository settings) still open
@@ -23,6 +28,9 @@ updates:
       frontend-minor:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: npm
@@ -33,4 +41,7 @@ updates:
       admin-minor:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
