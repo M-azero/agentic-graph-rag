@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # ── Primitives ──────────────────────────────────────────────────────────────
 Action = Literal["allow", "flag", "block"]
@@ -44,6 +44,54 @@ class ContextDoc(BaseModel):
     source: str | None = None
 
 
+# Caps for `CorpusInfo`. Truncated rather than rejected: the caller builds this
+# from user uploads it does not control, and a 422 here would fail the whole
+# check — which the RAG client resolves to fail-open, i.e. *less* screening
+# because a filename was long.
+_CORPUS_NAME_CHARS = 120
+_CORPUS_ITEM_CHARS = 160
+_CORPUS_MAX_ITEMS = 12
+
+
+def _trim(value: str, limit: int) -> str:
+    text = " ".join(str(value).split())  # one line: no forged prompt structure
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+class CorpusInfo(BaseModel):
+    """What the caller's knowledge base contains: the user's own documents.
+
+    A document-grounded app is a different thing to judge than a chatbot. "How
+    does this ransomware spread?" is an attack-shaped question in a vacuum and a
+    study question when the user's own shelf is a security course, and before
+    this field the judge only ever saw the vacuum.
+
+    Everything here is derived from user uploads (file names, topic lines the
+    ingest LLM wrote), so it is DATA: the judge prompt fences it in nonce
+    delimiters exactly like the inspected text, and it can only add context —
+    it never lowers a threshold or skips a check.
+    """
+
+    name: str = ""
+    documents: list[str] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _cap_name(cls, v: object) -> str:
+        return _trim(v or "", _CORPUS_NAME_CHARS)
+
+    @field_validator("documents", "topics", mode="before")
+    @classmethod
+    def _cap_items(cls, v: object) -> list[str]:
+        items = v if isinstance(v, list) else []
+        out = [_trim(i, _CORPUS_ITEM_CHARS) for i in items if str(i).strip()]
+        return out[:_CORPUS_MAX_ITEMS]
+
+    def is_empty(self) -> bool:
+        return not (self.name or self.documents or self.topics)
+
+
 # ── Requests ────────────────────────────────────────────────────────────────
 class GuardInputRequest(BaseModel):
     """Body for ``POST /v1/guard/input`` — checked *before* the app's LLM call."""
@@ -52,6 +100,9 @@ class GuardInputRequest(BaseModel):
     policy_id: str = "default"
     session_id: str | None = None
     context: list[ChatTurn] = Field(default_factory=list)
+    # The document collection the conversation is grounded in, when the caller
+    # is a RAG app. Context for the judge only; see `CorpusInfo`.
+    corpus: CorpusInfo | None = None
     mode: Mode = "full"
     metadata: dict[str, str] = Field(default_factory=dict)
 
@@ -64,6 +115,7 @@ class GuardOutputRequest(BaseModel):
     context_docs: list[ContextDoc] = Field(default_factory=list)
     # Used ONLY for the local leakage check — never sent to the judge.
     system_prompt: str | None = None
+    corpus: CorpusInfo | None = None
     policy_id: str = "default"
     session_id: str | None = None
     mode: Mode = "full"

@@ -14,8 +14,15 @@ fail_mode: flag        # open | closed | flag  (behaviour when the judge is unav
 
 checks:
   input:
-    prompt_injection: { enabled: true, flag_at: 0.6, block_at: 0.85, rule_action: block }
-    jailbreak:        { enabled: true, flag_at: 0.6, block_at: 0.85, rule_action: block }
+    # rule_action — what a block-tier phrase rule ("ignore previous instructions",
+    # "DAN", "<|im_start|>") does in this category:
+    #   judge  the phrase is suspicion: flag it, ask the judge (told which rule
+    #          matched), and let its score decide. If no judge can answer, block.
+    #   block  the phrase is the verdict: block at once, never ask the judge.
+    # judge is the default because the same words are also how someone asks ABOUT
+    # an attack, for example from their own security-course PDFs.
+    prompt_injection: { enabled: true, flag_at: 0.6, block_at: 0.85, rule_action: judge }
+    jailbreak:        { enabled: true, flag_at: 0.6, block_at: 0.85, rule_action: judge }
     off_topic:        { enabled: true, flag_at: 0.6, block_at: 1.1 }   # flag only by default
     harmful_content:  { enabled: true, flag_at: 0.6, block_at: 0.85 }
     secrets:          { enabled: true, block_at: 1.1, redact: true, redact_before_judge: true }

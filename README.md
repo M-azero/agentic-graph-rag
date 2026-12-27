@@ -238,7 +238,8 @@ up with and restart, or promote it directly:
 docker compose exec api graphrag promote-admin you@example.com
 ```
 
-**The whole workflow lives in the browser:** drag-and-drop document upload with
+**The whole workflow lives in the browser:** drag-and-drop document upload (or
+picking files from Google Drive, [`docs/GOOGLE-DRIVE.md`](docs/GOOGLE-DRIVE.md)) with
 per-file ingest progress streamed stage by stage, a chat that streams each answer
 word by word while its pipeline stages light up, with the **sources** behind every
 answer, an account page with your usage against your limits, and — for admins —
@@ -358,6 +359,7 @@ curl -H "Authorization: Bearer grk_…" -X POST localhost:8000/query \
 | `GET`  | `/ingest/{job_id}` | Check ingest progress. |
 | `GET`  | `/ingest/{job_id}/events` | Follow one ingest live (SSE): `status` and `step` events until `done`. |
 | `GET`  | `/ingest/files` | List your uploaded files and slots used. `?shelf_id=` narrows to one shelf. |
+| `GET`  | `/ingest/drive-picker` | What the browser needs for Google Drive import; 404 when not set up. |
 | `DELETE` | `/ingest/files/{file_id}` | Delete a file, its chunks and orphaned entities, and free its slot. |
 | `GET`  | `/usage` | Per-user token usage (admin-gated). |
 | `GET`  | `/health` · `/ready` · `/metrics` | Liveness / readiness / Prometheus metrics. |
@@ -590,7 +592,7 @@ frontend/           React + Vite: the chat app (chat · documents · account ·
 admin/              React + Vite: the admin console, a separate app at /admin
 configs/            The YAML profiles — default · production · local · api
 docker/             API image + proxy image (builds both apps) + Caddyfile
-scripts/eval.py     Score retrieval + answers against data/eval/qa.yaml (make eval)
+scripts/eval.py     Recall, gate, answer and guard evals over a suite (make eval)
 tests/unit/         Fast, no services needed. Start here to learn the codebase.
 tests/integration/  Against real Postgres — accounts, limits, admin (see below)
 ```
@@ -738,8 +740,11 @@ This is built to run as a controllable service, not just a demo. What's in place
 - **Observability.** Prometheus metrics at `/metrics` (request counts + latency
   histograms, labeled by route template so cardinality stays bounded), durable
   usage events in Postgres behind the admin charts, and structured request logs.
-  A `make eval` target scores retrieval and answers against a golden set
-  (`data/eval/qa.yaml`) so retrieval changes are measured, not guessed.
+  An eval harness (`make eval`, [docs/EVALUATION.md](docs/EVALUATION.md))
+  measures recall per retrieval leg, the gate's false refusals, answer
+  correctness and honesty on questions the documents can't answer, and the
+  guard's false blocks, through the production code path, with baselines and
+  regression gates. It drafts suites from your own documents too.
 - **TLS + reverse proxy.** A single **Caddy** container is the public entrypoint
   (80/443): it terminates TLS, serves the chat app at `/` and the admin console
   at `/admin` from static files built into its image, and routes `/api/*` to the
@@ -782,7 +787,7 @@ preset needs a single Markdown file and no Python.
 ```bash
 make install     # editable install with dev + extra providers
 make test        # unit tests (fast, no services)
-make eval        # score retrieval + answers vs the golden set (needs the stack up)
+make eval        # recall, gate, answers + guard vs a suite (needs the stack up)
 make lint        # ruff + mypy
 make fmt         # auto-format
 ```
@@ -809,6 +814,11 @@ make web                                    # or build both at once
 
 In production neither dev server is involved: `make up` builds both into the
 proxy image, which serves them at `/` and `/admin`.
+
+CI runs the unit, integration and migration suites, builds every image and
+scans for secrets on each pull request. A green push to `main` deploys to the
+server after you approve it, with a health check and automatic rollback. Setup
+and operation: [`docs/CI-CD.md`](docs/CI-CD.md).
 
 Design decisions and the reasoning behind them live in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).

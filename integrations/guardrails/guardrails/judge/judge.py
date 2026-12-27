@@ -24,7 +24,7 @@ from pydantic import BaseModel, ValidationError, model_validator
 
 from ..config import Settings
 from ..policy import Policy
-from ..schemas import ChatTurn, ContextDoc
+from ..schemas import ChatTurn, ContextDoc, CorpusInfo
 from .errors import JudgeAPIError, JudgeError, JudgeParseError
 from .prompts import (
     INPUT_VERDICT_SCHEMA,
@@ -237,15 +237,25 @@ class Judge:
         return [f"{p.name}:{p.model}" for p in self._providers]
 
     async def evaluate_input(
-        self, policy: Policy, text: str, context: list[ChatTurn]
+        self,
+        policy: Policy,
+        text: str,
+        context: list[ChatTurn],
+        corpus: CorpusInfo | None = None,
+        rule_hints: list[str] | None = None,
     ) -> JudgeOutcome:
-        system, user = build_input_prompt(policy, text, context)
+        system, user = build_input_prompt(policy, text, context, corpus, rule_hints)
         return await self._run(system, user, INPUT_VERDICT_SCHEMA, InputVerdict)
 
     async def evaluate_output(
-        self, policy: Policy, user_input: str, output: str, docs: list[ContextDoc]
+        self,
+        policy: Policy,
+        user_input: str,
+        output: str,
+        docs: list[ContextDoc],
+        corpus: CorpusInfo | None = None,
     ) -> JudgeOutcome:
-        system, user, has_docs = build_output_prompt(policy, user_input, output, docs)
+        system, user, has_docs = build_output_prompt(policy, user_input, output, docs, corpus)
         schema = OUTPUT_VERDICT_SCHEMA_DOCS if has_docs else OUTPUT_VERDICT_SCHEMA_NODOCS
         return await self._run(system, user, schema, OutputVerdict)
 

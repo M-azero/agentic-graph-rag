@@ -148,6 +148,33 @@ def collect_sources(sink: SourceSink | None = None) -> Iterator[SourceSink]:
         _SINK.reset(token)
 
 
+# Whether the run in flight may use the operator's outside tools (its shelf
+# opted in; see graphrag/mcp/client.py). A ContextVar for the reason the sink
+# is one: the agent is compiled once and outlives the question, so a per-run
+# choice cannot be baked into it — `AgentRunner` reads this when it picks a
+# compiled variant.
+_EXTERNAL: ContextVar[bool] = ContextVar("graphrag_external_tools", default=False)
+
+
+@contextmanager
+def allow_external_tools(allowed: bool) -> Iterator[None]:
+    token = _EXTERNAL.set(bool(allowed))
+    try:
+        yield
+    finally:
+        _EXTERNAL.reset(token)
+
+
+def external_tools_allowed() -> bool:
+    return _EXTERNAL.get()
+
+
+def record_label(label: str, text: str = "") -> None:
+    """Record a citable non-chunk source for the run in flight — the public
+    face of `_note_label`, for tools defined outside this module."""
+    _note_label(label, text)
+
+
 def _src(source: str) -> str:
     """Source names come from uploaded filenames — sanitize and keep them to
     one attribute-safe line."""
@@ -177,6 +204,17 @@ def _format(chunks: list[RetrievedChunk]) -> str:
             for c in chunks
         )
     )
+
+
+def format_passages(chunks: list[RetrievedChunk]) -> str:
+    """Render chunks exactly as a search tool returns them: source tag, chunk
+    handle, and the document's text fenced as untrusted.
+
+    For evidence handed to the model outside a tool call, such as the review
+    loop's neighbouring passages, which must look no more trustworthy for
+    arriving by another door.
+    """
+    return _format(chunks)
 
 
 def _graph_data(label: str, text: str) -> str:

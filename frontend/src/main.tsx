@@ -22,6 +22,9 @@ const Account = lazy(() => import("./routes/Account"));
 // Split for the same reason Chat is: the inspector carries the diagram and
 // nothing about signing in needs it.
 const Pipeline = lazy(() => import("./routes/Pipeline"));
+// The consent page AI apps send people to. Signed-in, but outside the app
+// shell: it asks one question and should look like it.
+const Connect = lazy(() => import("./routes/Connect"));
 
 function Loading() {
   return (
@@ -61,6 +64,16 @@ const router = createBrowserRouter([
   { path: "/chat/:threadId", element: app(<Chat />) },
   { path: "/account", element: app(<Account />) },
   { path: "/pipeline", element: app(<Pipeline />) },
+  {
+    path: "/connect",
+    element: (
+      <RequireAuth>
+        <Suspense fallback={<Loading />}>
+          <Connect />
+        </Suspense>
+      </RequireAuth>
+    ),
+  },
 
   { path: "*", element: <Navigate to="/chat" replace /> },
 ]);

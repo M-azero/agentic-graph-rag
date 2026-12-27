@@ -53,6 +53,7 @@ class ReviewState(TypedDict, total=False):
     thread_id: str
     user_id: str | None
     model: Any
+    review_model: Any  # critic + reviser override; None = the deployment's model
     meter: Any
     # Carries the request's TokenMeter to the critic and reviser, so their
     # tokens land on the same bill as the answer they reviewed.

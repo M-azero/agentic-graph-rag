@@ -228,8 +228,9 @@ class ReviewCfg(BaseModel):
     # configuration; each extra round costs roughly another full answer.
     max_rounds: int = 1
     # How far to walk the :NEXT chain when recovering context a chunk boundary
-    # cut in half. Tried before any fresh retrieval, because it is one graph hop
-    # against an embedding call plus a rerank.
+    # cut in half. The passages found open the second research pass, so the
+    # model reads them before deciding to search again: one graph hop against
+    # an embedding call plus a rerank.
     window_before: int = 1
     window_after: int = 1
     # Below both of these, a cleanly-cited draft skips the critic entirely.
@@ -445,6 +446,101 @@ class TraceCfg(BaseModel):
     ttl_seconds: int = 3600
 
 
+class ByokCfg(BaseModel):
+    """Bring your own model key: a user's questions run on their provider account.
+
+    Only the reasoning model moves — the agent, plus the review loop's critic
+    and reviser. Retrieval (embeddings, rerank), the guard and ingestion stay
+    on the deployment's own keys, because they are shared infrastructure and
+    because the guard must not be something a user can swap out.
+
+    `allow_private_urls` lets a base URL point at localhost or a private
+    network. That is for development (a model server on the same machine) and
+    must stay off on a public deployment, where it would let any user aim the
+    server at its own internal network.
+    """
+
+    enabled: bool = True
+    allow_private_urls: bool = False
+    timeout_s: float = 90.0
+    max_tokens: int = 2048
+    temperature: float = 0.1
+    # Each test is a real call billed to the user's provider account, and a
+    # save that changes the endpoint triggers one — bounded per user.
+    test_rate_limit: str = "12/hour"
+
+
+class McpCfg(BaseModel):
+    """MCP: other AI apps (Claude, ChatGPT, Claude Code, Cursor) use this service
+    as a tool — searching and asking over the user's own shelves.
+
+    Two ways in. A personal API key (`grk_…`) as a bearer token works anywhere,
+    and is what command-line agents use. Apps that connect from a browser
+    (claude.ai, ChatGPT) sign in with OAuth instead, which needs
+    `GRAPHRAG_PUBLIC_API_URL` so the server can tell them where to go; without
+    it, OAuth is off and API keys still work.
+
+    `allow_registration` lets an app register itself (RFC 7591 dynamic client
+    registration), which is how Claude and ChatGPT connect. A registered app
+    can do nothing until a signed-in user approves it on the consent page.
+    """
+
+    enabled: bool = True
+    access_token_ttl_s: int = 3600
+    refresh_token_ttl_s: int = 30 * 24 * 3600
+    code_ttl_s: int = 300
+    request_ttl_s: int = 900
+    allow_registration: bool = True
+    # Per caller address: registration is unauthenticated by design. Generous,
+    # because claude.ai and ChatGPT register from their own servers — every
+    # user who adds the connector in an hour shares one of these buckets.
+    registration_rate_limit: str = "100/hour"
+    # Per user, across every tool. `ask` also counts against message limits.
+    call_rate_limit: str = "120/minute"
+    max_search_results: int = 10
+
+
+class McpServerCfg(BaseModel):
+    """One outside MCP server the agent may call (graphrag/mcp/client.py).
+
+    Configured by the operator, never by users. These calls go out with the
+    deployment's credentials and from its network position, so a user-supplied
+    address would be a request-forgery vector. Users choose only which of their
+    shelves may use the servers listed here.
+    """
+
+    # Becomes the tool prefix (`ext_<name>_<tool>`) and the citation tag
+    # (`EXT:<name>`), so it is held to a short identifier.
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,23}$")
+    url: str
+    # Shown to users next to the shelf toggle and to the model in its prompt.
+    description: str = ""
+    # Values may name environment variables as `${VAR}`: the secret stays in
+    # the environment (.env), never in YAML that lives in the repository.
+    headers: dict[str, str] = {}
+    # The server's own tool names to expose; empty exposes every tool (up to
+    # `McpClientCfg.max_tools` across all servers).
+    tools: list[str] = []
+    # Allow private addresses, for a server on the deployment's own network.
+    allow_private: bool = False
+    timeout_s: float = 30.0
+    max_output_chars: int = 6000
+
+
+class McpClientCfg(BaseModel):
+    """Outside tools for the agent — web search, a company wiki, anything that
+    speaks MCP over HTTP. Inert until servers are listed, and then still off for
+    every shelf until its owner switches it on: answers stop being drawn only
+    from the user's documents, which is a choice the user makes, per shelf."""
+
+    enabled: bool = True
+    servers: list[McpServerCfg] = []
+    # Across all servers. Every tool's schema rides along on every agent turn.
+    max_tools: int = 12
+    # How often the tool lists are fetched again.
+    refresh_s: int = 3600
+
+
 class Settings(BaseModel):
     """The fully-resolved, non-secret configuration."""
 
@@ -464,6 +560,9 @@ class Settings(BaseModel):
     safety: SafetyCfg = Field(default_factory=SafetyCfg)
     observability: ObservabilityCfg = Field(default_factory=ObservabilityCfg)
     trace: TraceCfg = Field(default_factory=TraceCfg)
+    byok: ByokCfg = Field(default_factory=ByokCfg)
+    mcp: McpCfg = Field(default_factory=McpCfg)
+    mcp_client: McpClientCfg = Field(default_factory=McpClientCfg)
 
 
 class Secrets(BaseSettings):
@@ -492,6 +591,30 @@ class Secrets(BaseSettings):
     neo4j_password: str = Field(default="please-change-me", alias="GRAPHRAG_NEO4J_PASSWORD")
     redis_url: str = Field(default="redis://localhost:6379/0", alias="GRAPHRAG_REDIS_URL")
     ollama_base_url: str = Field(default="http://localhost:11434", alias="GRAPHRAG_OLLAMA_BASE_URL")
+
+    # Encrypts the secrets the server must read back (users' own model keys).
+    # 32 random bytes, urlsafe base64: `python -m graphrag.core.secretbox`.
+    # Comma-separate several to rotate — the first encrypts, all decrypt.
+    # Unset means users cannot save a key at all; there is no plaintext mode.
+    secrets_key: str | None = Field(default=None, alias="GRAPHRAG_SECRETS_KEY")
+
+    # Where a browser outside the server reaches this API, e.g.
+    # https://example.com/api. AI apps connecting over MCP are sent here to
+    # sign in, and the MCP address they are given is this plus /mcp.
+    public_api_url: str | None = Field(default=None, alias="GRAPHRAG_PUBLIC_API_URL")
+    # Where the web app lives, if not at the API's origin (local development,
+    # where Vite serves it on another port). The consent page is part of it.
+    public_app_url: str | None = Field(default=None, alias="GRAPHRAG_PUBLIC_APP_URL")
+
+    # Google Drive import: the browser opens Google's file picker and fetches
+    # the files the user picks with its own token, then uploads them as usual.
+    # So no Google secret lives here: all three are public by design. Restrict
+    # the API key to the Picker API and this site. The OAuth client is a "Web
+    # application" with this site as a JavaScript origin, and the app ID is the
+    # Cloud project's number. Set all three, or Drive import stays hidden.
+    drive_client_id: str | None = Field(default=None, alias="GRAPHRAG_DRIVE_CLIENT_ID")
+    drive_api_key: str | None = Field(default=None, alias="GRAPHRAG_DRIVE_API_KEY")
+    drive_app_id: str | None = Field(default=None, alias="GRAPHRAG_DRIVE_APP_ID")
 
     # Optional admin key: when set (and auth enabled), required to create users.
     admin_api_key: str | None = Field(default=None, alias="GRAPHRAG_ADMIN_KEY")

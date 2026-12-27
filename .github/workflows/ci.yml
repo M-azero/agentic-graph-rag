@@ -5,6 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+# Nothing here writes to the repository. The deploy job adds nothing to this:
+# it reaches the server over SSH, not through GitHub.
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request cancels the run it replaces. Each run on main
+  # gets a group of its own, so none queues behind another's deploy approval.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   quality:
     runs-on: ubuntu-latest
@@ -27,7 +38,7 @@ jobs:
         run: pip install -e integrations/llmlens/sdk
 
       - name: Lint
-        run: ruff check src tests migrations
+        run: ruff check src tests migrations scripts
 
       - name: Type check
         run: mypy src || true   # advisory until the codebase is fully typed
@@ -80,6 +91,70 @@ jobs:
 
       - name: Build the proxy image
         run: docker build -f docker/Dockerfile.proxy -t proxy-ci .
+
+  # The API (which the worker shares) and the guard are what production runs,
+  # and the server builds them on every deploy: a broken Dockerfile or a
+  # dependency that no longer installs should fail here, not halfway through
+  # a deploy. Nothing is pushed anywhere (docs/CI-CD.md says why).
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+            file: docker/Dockerfile
+          - image: guard
+            context: integrations/guardrails
+            file: integrations/guardrails/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          tags: ${{ matrix.image }}-ci
+          load: true
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      # Imports the app and parses the production profile baked into the
+      # image: a missing module or a broken config fails here.
+      - name: Smoke test
+        if: matrix.image == 'api'
+        run: |
+          docker run --rm --entrypoint python api-ci -c \
+            "import graphrag.api.app; from graphrag.config.loader import load_settings; load_settings('production'); print('ok')"
+
+      # The offline judge needs no key, so the server can start for real.
+      - name: Smoke test
+        if: matrix.image == 'guard'
+        run: |
+          docker run -d --name guard -p 127.0.0.1:8080:8080 -e GUARD_LLM_PROVIDER=mock guard-ci
+          for _ in $(seq 30); do
+            if curl -fs -o /dev/null http://127.0.0.1:8080/health; then echo ok; exit 0; fi
+            sleep 2
+          done
+          docker logs guard
+          exit 1
+
+  # scripts/deploy.sh runs on the server with nobody watching but its log.
+  # tests/deploy/run.sh walks it through deploys, aborts, rollbacks and
+  # refusals, with docker and curl stood in for.
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck
+        run: shellcheck -x scripts/*.sh tests/deploy/run.sh docker/entrypoint.sh
+
+      - name: Deploy script tests
+        run: bash tests/deploy/run.sh
 
   integration:
     runs-on: ubuntu-latest
@@ -160,3 +235,68 @@ jobs:
         env:
           GRAPHRAG_DATABASE_URL: postgresql://graphrag:graphrag@localhost:5432/graphrag_migrations_test
         run: alembic downgrade base
+
+  # This repository is public. gitleaks reads the whole history for keys and
+  # tokens (.gitleaksignore lists the reviewed false positives, by
+  # fingerprint). The name check reads the tree and this change's commit
+  # messages for the patterns in the PRIVATE_PATTERNS secret; without the
+  # secret, as on pull requests from forks, it skips.
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # --redact: a real find must not be printed into a public log.
+      - name: Secrets in the history
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            zricethezav/gitleaks:v8.30.1 \
+            git --redact --no-banner --gitleaks-ignore-path .gitleaksignore .
+
+      - name: Private names
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          range=""
+          if [ "$EVENT" = pull_request ]; then
+            range="$PR_BASE..$PR_HEAD"
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$GITHUB_SHA"   # not on a new branch or after a force-push
+          fi
+          bash scripts/check-private-names.sh ${range:+"$range"}
+
+  # The one check for branch protection to require: green when every job above
+  # is. Naming the jobs one by one in the settings goes stale the day a job is
+  # added here.
+  ci-ok:
+    if: always()
+    needs: [quality, web, proxy, images, shell, integration, migrations, hygiene]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || exit 1
+          done
+
+  # Each push to main that passes everything above is offered to production.
+  # The `production` environment holds the deploy secrets and asks its
+  # reviewer to approve every deploy. Off until the repository variable
+  # DEPLOY_ENABLED is "true" (docs/CI-CD.md).
+  deploy:
+    needs: ci-ok
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      ref: ${{ github.sha }}
+    secrets: inherit

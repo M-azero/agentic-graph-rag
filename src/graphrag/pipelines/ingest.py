@@ -9,9 +9,12 @@ are user-specific.
                                         └── resolve duplicate entities
                                         └── rebuild community summaries
 
-Re-ingesting a source is an *update*: its previous chunks are deleted first, so
-a shortened document can't leave stale tail chunks behind (chunk ids are
-(doc, index)-stable, which without the delete makes old indexes immortal).
+Re-ingesting a source is an *update*: its previous chunks are deleted before the
+new ones are written, so a shortened document can't leave stale tail chunks
+behind (chunk ids are (doc, index)-stable, which without the delete makes old
+indexes immortal). The delete waits until the new version is embedded and known
+to fit: a provider outage or a full shelf then leaves the old version in place
+instead of losing it.
 """
 
 from __future__ import annotations
@@ -104,7 +107,7 @@ class IngestPipeline:
             log.info("chunk_strategy_routed", source=document.source, strategy=strategy)
         return chunks
 
-    def _check_capacity(self, tenant: Tenant, incoming: int) -> None:
+    def _check_capacity(self, tenant: Tenant, incoming: int, source: str) -> None:
         """Refuse a document that would exceed the chunk allowance.
 
         Checked per document rather than once up front: a folder ingest should
@@ -114,14 +117,20 @@ class IngestPipeline:
         vector store only ever sees one corpus. The caller closes that gap by
         passing `max_chunks` already reduced by what the user's other shelves
         hold — see `api.routers.ingest._shelf_chunk_budget`.
+
+        Runs before the old version of `source` is deleted, so it subtracts
+        what that version holds: a re-ingest is measured against the space it
+        is about to free, and a refused one has deleted nothing.
         """
         if not self._max_chunks:
             return
         count = getattr(tenant.vector_store, "count", None)
         if count is None:
             return  # backend can't report a total; the file/storage caps still apply
+        held = getattr(tenant.vector_store, "count_source", None)
         current = count()
-        if current + incoming > self._max_chunks:
+        freed = held(source) if held is not None else 0
+        if current - freed + incoming > self._max_chunks:
             raise LimitExceededError(
                 f"Storage limit reached: {current} of {self._max_chunks} chunks used. "
                 "Delete a document to free space."
@@ -166,14 +175,12 @@ class IngestPipeline:
             if not chunks:
                 continue
 
-            replaced = tenant.graph_store.delete_document(document.source)
-            replaced += tenant.vector_store.delete_source(document.source)
-            if replaced:
-                log.info("reingest_replaced", source=document.source, removed=replaced)
-
-            # After the replace, so re-ingesting an existing document is
-            # measured against the space it is about to free.
-            self._check_capacity(tenant, len(chunks))
+            # Everything that can fail for a reason outside this process runs
+            # before the previous version is touched: the capacity check, and
+            # the embedding call (a provider that is down, rate-limited or out
+            # of credit). Deleting first meant a failed re-ingest lost the very
+            # document it was updating.
+            self._check_capacity(tenant, len(chunks), document.source)
 
             with step(trace_steps.INGEST_EMBED, chunks=len(chunks)) as s:
                 embeddings = c.embedder.embed_documents([ch.text for ch in chunks])
@@ -184,6 +191,14 @@ class IngestPipeline:
                 )
             for ch, vec in zip(chunks, embeddings, strict=True):
                 ch.embedding = vec
+
+            # Only now replace. What is left after this line is writes to our
+            # own stores, not calls to someone else's service.
+            replaced = tenant.graph_store.delete_document(document.source)
+            replaced += tenant.vector_store.delete_source(document.source)
+            if replaced:
+                log.info("reingest_replaced", source=document.source, removed=replaced)
+
             with step(
                 trace_steps.INGEST_VECTOR_UPSERT,
                 chunks=len(chunks),

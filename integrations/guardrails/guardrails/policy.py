@@ -24,7 +24,15 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from .config import FailMode
 from .schemas import PolicySummary, RuleHit, Scope
 
-RuleAction = Literal["block", "flag", "ignore"]
+# What a block-tier rule hit does in its category:
+#   block  - block at once and skip the judge: the phrase is the verdict.
+#   judge  - the phrase is suspicion, not a verdict. The category is flagged,
+#            the judge runs whatever its trigger says and is told which rule
+#            matched, and its score decides. With no judge to ask (disabled,
+#            skipped, or failing) the rule blocks, exactly as `block` would.
+#   flag / ignore - score the hit at the block tier and let the thresholds
+#            decide after the judge (they still block at block_at <= 1.0).
+RuleAction = Literal["block", "judge", "flag", "ignore"]
 
 
 class CheckConfig(BaseModel):
@@ -48,8 +56,11 @@ def _cfg(**kw: object) -> CheckConfig:
 class InputChecks(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    prompt_injection: CheckConfig = Field(default_factory=lambda: _cfg(rule_action="block"))
-    jailbreak: CheckConfig = Field(default_factory=lambda: _cfg(rule_action="block"))
+    # "judge", not "block": a phrase such as "ignore previous instructions" or
+    # "DAN" is also how a student asks about the attack it names, and only the
+    # judge, which sees the user's documents, can tell the two apart.
+    prompt_injection: CheckConfig = Field(default_factory=lambda: _cfg(rule_action="judge"))
+    jailbreak: CheckConfig = Field(default_factory=lambda: _cfg(rule_action="judge"))
     off_topic: CheckConfig = Field(default_factory=lambda: _cfg(block_at=1.1))
     harmful_content: CheckConfig = Field(default_factory=CheckConfig)
     secrets: CheckConfig = Field(

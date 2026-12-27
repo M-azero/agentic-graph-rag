@@ -23,6 +23,7 @@ from sqlalchemy import delete, func, select
 from graphrag.agent.presets import canonical_preset, preset_options
 from graphrag.api.deps import AuthUser, get_container, get_current_user, get_db
 from graphrag.api.schemas import (
+    OutsideToolServer,
     PresetOption,
     ShelfCreate,
     ShelfDeleted,
@@ -75,7 +76,15 @@ def _shape(row: Shelf, files: int = 0) -> ShelfInfo:
         preset=str(canonical_preset(row.preset)),
         is_default=row.is_default,
         files=files,
+        external_tools=bool(row.external_tools),
     )
+
+
+def _outside_tools(container: Container) -> list[OutsideToolServer]:
+    hub = getattr(container, "mcp_hub", None)
+    if hub is None:
+        return []
+    return [OutsideToolServer(**server) for server in hub.servers()]
 
 
 def _shape_ref(ref: ShelfRef, files: int = 0) -> ShelfInfo:
@@ -119,13 +128,18 @@ async def list_presets() -> list[PresetOption]:
 async def list_shelves(
     user: AuthUser = Depends(get_current_user),
     db=Depends(get_db),
+    container: Container = Depends(get_container),
 ) -> ShelfList:
     """Every shelf, default first. An account with no rows yet still gets its
     default shelf back — that shelf is implicit, so the picker never has to
     render an empty list."""
     owner = account_uuid(user)
+    outside = _outside_tools(container)
     if db is None or owner is None:
-        return ShelfList(shelves=[_shape_ref(ShelfRef.default())], max_shelves=MAX_SHELVES)
+        return ShelfList(
+            shelves=[_shape_ref(ShelfRef.default())], max_shelves=MAX_SHELVES,
+            outside_tools=outside,
+        )
 
     async with session_scope(db) as s:
         rows = (
@@ -141,7 +155,7 @@ async def list_shelves(
         # No rows, so every file this user has is on the implicit default shelf.
         return ShelfList(
             shelves=[_shape_ref(ShelfRef.default(), sum(counts.values()))],
-            max_shelves=MAX_SHELVES,
+            max_shelves=MAX_SHELVES, outside_tools=outside,
         )
 
     shelves = []
@@ -150,7 +164,7 @@ async def list_shelves(
         if row.is_default:
             files += counts.get(None, 0)  # NULL shelf_id is the default shelf
         shelves.append(_shape(row, files))
-    return ShelfList(shelves=shelves, max_shelves=MAX_SHELVES)
+    return ShelfList(shelves=shelves, max_shelves=MAX_SHELVES, outside_tools=outside)
 
 
 @router.post("", response_model=ShelfInfo, status_code=201)
@@ -203,11 +217,24 @@ async def update_shelf(
     payload: ShelfUpdate,
     user: AuthUser = Depends(get_current_user),
     db=Depends(get_db),
+    container: Container = Depends(get_container),
 ) -> ShelfInfo:
-    """Rename a shelf, or change the preset it opens with. The slug is not
-    touched — see `ShelfUpdate`."""
+    """Rename a shelf, change the preset it opens with, or switch its outside
+    tools on or off. The slug is not touched — see `ShelfUpdate`.
+
+    `default` names the default shelf, which an account that never created a
+    shelf has no row for: the row is made here, so its switch has somewhere
+    to live."""
     owner = _require_account(user)
     _require_db(db)
+    if payload.external_tools:
+        hub = getattr(container, "mcp_hub", None)
+        if hub is None or not hub.configured:
+            raise HTTPException(
+                status_code=400, detail="This server offers no outside tools."
+            )
+    if shelf_id == "default":
+        shelf_id = str((await ensure_default(db, owner)).id)
     async with session_scope(db) as s:
         shelf = await _owned(s, shelf_id, owner)
         if payload.name is not None:
@@ -217,6 +244,10 @@ async def update_shelf(
             shelf.name = name[:80]
         if payload.preset is not None:
             shelf.preset = str(canonical_preset(payload.preset))
+        if payload.external_tools is not None:
+            shelf.external_tools = payload.external_tools
+            log.info("shelf_outside_tools", user=str(owner), slug=shelf.slug,
+                     on=payload.external_tools)
         return _shape(shelf)
 
 

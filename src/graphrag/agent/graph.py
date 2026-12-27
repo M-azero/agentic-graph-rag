@@ -15,9 +15,15 @@ from langgraph.prebuilt import create_react_agent
 
 from graphrag.agent.live import ANSWER, LiveChannel, active_channel
 from graphrag.agent.presets import answer_instruction, canonical_preset
-from graphrag.agent.prompts import SYSTEM_PROMPT
+from graphrag.agent.prompts import SYSTEM_PROMPT, external_tools_section
 from graphrag.agent.styles import canonical_style
-from graphrag.agent.tools import SourceSink, ToolContext, build_tools, collect_sources
+from graphrag.agent.tools import (
+    SourceSink,
+    ToolContext,
+    build_tools,
+    collect_sources,
+    external_tools_allowed,
+)
 from graphrag.core.logging import get_logger
 from graphrag.core.messages import content_to_text as _text
 from graphrag.core.types import QueryResult, RetrievedChunk
@@ -398,8 +404,12 @@ class AgentRunner:
         default_style: str = "detailed",
         default_preset: str = "general",
         max_tool_iterations: int = 6,
+        external=None,
     ) -> None:
         self._model = model
+        # The operator's outside tools (graphrag.mcp.client.McpClientHub), offered
+        # only to runs whose shelf opted in — see `external_tools_allowed`.
+        self._external = external
         self._checkpointer = checkpointer
         self._default_style = default_style
         self._default_preset = default_preset
@@ -413,7 +423,7 @@ class AgentRunner:
             top_k=top_k, graph_hops=graph_hops,
         )
         self._agents: OrderedDict[
-            tuple[str, str, int | None, bool], tuple[Any, Any]
+            tuple[str, str, int | None, bool, int], tuple[Any, Any]
         ] = OrderedDict()
 
     def _agent_for(
@@ -448,11 +458,21 @@ class AgentRunner:
         # from the request exactly as the style does.
         resolved_style = canonical_style(style or self._default_style)
         resolved_preset = canonical_preset(preset or self._default_preset)
+        # Outside tools are part of the compiled graph, so the variant with
+        # them is keyed apart, and by catalog version: a server that gains or
+        # loses a tool must not leave agents holding the old list.
+        external = self._external
+        outside = (
+            external.langchain_tools()
+            if external is not None and external_tools_allowed()
+            else []
+        )
         key = (
             resolved_preset.value,
             resolved_style.value,
             id(model) if model is not None else None,
             remember,
+            external.version if outside else 0,
         )
         cached = self._agents.get(key)
         if cached is not None:
@@ -466,8 +486,10 @@ class AgentRunner:
         prompt = SYSTEM_PROMPT.format(
             style=answer_instruction(resolved_preset, resolved_style)
         )
+        if outside:
+            prompt += external_tools_section(external.prompt_entries())
         chat = model or self._model
-        tools = build_tools(self._ctx)
+        tools = build_tools(self._ctx) + outside
         saver = self._checkpointer if remember else None
         try:
             agent = create_react_agent(chat, tools, prompt=prompt, checkpointer=saver)

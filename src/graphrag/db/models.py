@@ -297,6 +297,11 @@ class Shelf(Base):
     is_default: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    # May the agent use the operator's outside tools (web search and the like,
+    # graphrag/mcp/client.py) on this shelf? Off until the owner says so.
+    external_tools: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     created_at: Mapped[datetime] = _now()
 
     __table_args__ = (
@@ -447,11 +452,127 @@ class AuditLog(Base):
     __table_args__ = (Index("ix_audit_time", "created_at"),)
 
 
+class UserLLMKey(Base):
+    """A user's own model provider key — one per user.
+
+    The key itself is never stored in the clear: `key_ciphertext` is AES-GCM
+    under `GRAPHRAG_SECRETS_KEY`, bound to `user_id` (see `core.secretbox`), so
+    a database dump alone recovers nothing and a ciphertext moved to another
+    row will not decrypt there. `key_hint` is the last four characters, enough
+    for a person to recognise which key they saved and useless to anyone else.
+    """
+
+    __tablename__ = "user_llm_keys"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(300), nullable=False)
+    model: Mapped[str] = mapped_column(String(200), nullable=False)
+    key_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    key_hint: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+
+
+# --- connected AI apps (MCP over OAuth) --------------------------------------
+#
+# Every credential below is stored as a SHA-256 hash, like API keys and
+# sessions: the server only ever needs to recognise one, never to read it back.
+
+
+class OAuthClient(Base):
+    """An app that registered itself to connect (RFC 7591). Registering grants
+    nothing: an app reaches an account only through a grant its owner approved."""
+
+    __tablename__ = "oauth_clients"
+
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    secret_hash: Mapped[str | None] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # The registration as submitted (redirect URIs, grant types, auth method),
+    # minus the secret.
+    info: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = _now()
+
+
+class OAuthGrant(Base):
+    """One app's access to one account — a row in "Connected apps". Revoking
+    it kills every token issued under it."""
+
+    __tablename__ = "oauth_grants"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    client_id: Mapped[str] = mapped_column(
+        ForeignKey("oauth_clients.client_id", ondelete="CASCADE"), nullable=False
+    )
+    scopes: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    created_at: Mapped[datetime] = _now()
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OAuthRequest(Base):
+    """An authorization waiting on the consent page. Short-lived and single-use."""
+
+    __tablename__ = "oauth_requests"
+
+    id_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    client_id: Mapped[str] = mapped_column(
+        ForeignKey("oauth_clients.client_id", ondelete="CASCADE"), nullable=False
+    )
+    params: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = _now()
+
+
+class OAuthCode(Base):
+    __tablename__ = "oauth_codes"
+
+    code_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    grant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("oauth_grants.id", ondelete="CASCADE"), nullable=False
+    )
+    client_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    params: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OAuthToken(Base):
+    """Access and refresh tokens. Refresh tokens rotate on every use; a rotated
+    one presented again means it was copied, and the whole grant is revoked."""
+
+    __tablename__ = "oauth_tokens"
+
+    token_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)  # access | refresh
+    grant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("oauth_grants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    client_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    scopes: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    resource: Mapped[str | None] = mapped_column(String(300))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = _now()
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 LIMIT_COLUMNS = _LIMIT_COLUMNS
 IS_ACTIVE = "active"
 
 __all__ = [
     "APIKey", "AppSetting", "AuditLog", "Base", "EmailOTP", "File", "GlobalLimit",
-    "IngestJob", "LIMIT_COLUMNS", "Message", "PURPOSE_RESET", "PURPOSE_VERIFY",
-    "Session", "Shelf", "Thread", "UsageEvent", "User", "UserLimit",
+    "IngestJob", "LIMIT_COLUMNS", "Message", "OAuthClient", "OAuthCode", "OAuthGrant",
+    "OAuthRequest", "OAuthToken", "PURPOSE_RESET", "PURPOSE_VERIFY",
+    "Session", "Shelf", "Thread", "UsageEvent", "User", "UserLimit", "UserLLMKey",
 ]

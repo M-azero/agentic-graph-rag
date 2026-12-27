@@ -44,6 +44,15 @@ from graphrag.usage.recorder import estimate_tokens
 
 log = get_logger(__name__)
 
+# The tag every user-keyed model carries (see `graphrag.byok`). Calls with it
+# are counted in a second bucket: they are billed to the user's own provider
+# account, so they must be shown to the user but never charged to their quota.
+BYOK_TAG = "graphrag:byok"
+
+
+def _is_byok(kwargs: dict) -> bool:
+    return BYOK_TAG in (kwargs.get("tags") or ())
+
 
 class TokenMeter(AsyncCallbackHandler):
     """Accumulates prompt/completion tokens across every model call in one run.
@@ -65,6 +74,14 @@ class TokenMeter(AsyncCallbackHandler):
         self.reported = False  # True once any provider gave real usage
         self._estimated_input = 0
         self._estimated_output = 0
+        # The subset of the above spent on the user's own key. Kept beside the
+        # totals rather than instead of them, so every existing reader of
+        # `totals` still sees the whole run.
+        self.byok_input_tokens = 0
+        self.byok_output_tokens = 0
+        self.byok_calls = 0
+        self._byok_estimated_input = 0
+        self._byok_estimated_output = 0
         self._lock = threading.Lock()
 
     # -- prompt side ----------------------------------------------------------
@@ -75,18 +92,26 @@ class TokenMeter(AsyncCallbackHandler):
         estimate = sum(
             estimate_tokens(_text_of(m)) for batch in messages for m in batch
         )
+        byok = _is_byok(kwargs)
         with self._lock:
             self.calls += 1
             self._estimated_input += estimate
+            if byok:
+                self.byok_calls += 1
+                self._byok_estimated_input += estimate
 
     async def on_llm_start(
         self, serialized: dict, prompts: list[str], **kwargs: Any
     ) -> None:
         """Completion-style models, for the same reason."""
         estimate = sum(estimate_tokens(p) for p in prompts)
+        byok = _is_byok(kwargs)
         with self._lock:
             self.calls += 1
             self._estimated_input += estimate
+            if byok:
+                self.byok_calls += 1
+                self._byok_estimated_input += estimate
 
     # -- the authoritative numbers, when the provider sends them --------------
     async def on_llm_end(self, response: Any, **kwargs: Any) -> None:
@@ -105,16 +130,22 @@ class TokenMeter(AsyncCallbackHandler):
             got_input = int(raw.get("prompt_tokens") or 0)
             got_output = int(raw.get("completion_tokens") or 0)
 
+        byok = _is_byok(kwargs)
         if got_input or got_output:
             with self._lock:
                 self.reported = True
                 self.input_tokens += got_input
                 self.output_tokens += got_output
+                if byok:
+                    self.byok_input_tokens += got_input
+                    self.byok_output_tokens += got_output
         else:
             # Streamed call with no usage block: keep this turn's estimate.
             estimate = estimate_tokens(_response_text(response))
             with self._lock:
                 self._estimated_output += estimate
+                if byok:
+                    self._byok_estimated_output += estimate
 
     # -- what the caller books ------------------------------------------------
     @property
@@ -129,6 +160,36 @@ class TokenMeter(AsyncCallbackHandler):
             return (
                 max(self.input_tokens, self._estimated_input),
                 max(self.output_tokens, self._estimated_output),
+            )
+
+
+    @property
+    def byok_totals(self) -> tuple[int, int]:
+        """(input, output) spent on the user's own key — theirs to pay."""
+        with self._lock:
+            return (
+                max(self.byok_input_tokens, self._byok_estimated_input),
+                max(self.byok_output_tokens, self._byok_estimated_output),
+            )
+
+    @property
+    def own_totals(self) -> tuple[int, int]:
+        """(input, output) spent on the deployment's keys — what quotas charge.
+
+        Each bucket takes its own larger-of-reported-and-estimated view, so a
+        run where one side reported usage and the other did not is still split
+        correctly rather than by subtracting one blended figure from another.
+        """
+        with self._lock:
+            return (
+                max(
+                    self.input_tokens - self.byok_input_tokens,
+                    self._estimated_input - self._byok_estimated_input,
+                ),
+                max(
+                    self.output_tokens - self.byok_output_tokens,
+                    self._estimated_output - self._byok_estimated_output,
+                ),
             )
 
 

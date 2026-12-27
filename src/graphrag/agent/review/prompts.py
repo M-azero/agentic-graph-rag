@@ -61,10 +61,15 @@ so anything you add would be unsupported.
 
 Make only these corrections:
 - Remove or replace any [source: ...] tag naming a source not in the allowed
-  list. If a claim has no valid source, keep the claim but drop the false tag
-  and say plainly that it is not supported by the collection.
+  list. If such a claim fits no allowed source, keep the claim, drop the false
+  tag and say plainly that it is not supported by the collection.
 - Add citations to substantive claims that have none, using ONLY the allowed
   list, and only where the claim clearly came from that source.
+- A claim listed below as having no citation was judged by a reviewer who
+  could not read the sources, only see the tags. If the claim already carries
+  a tag for an allowed source, in its sentence or at the end of its bullet or
+  paragraph, it is cited: leave it exactly as it is. Never call a claim
+  unsupported only because it is listed below.
 - If something was flagged as not covered, state that plainly in one sentence
   rather than implying the answer is complete.
 

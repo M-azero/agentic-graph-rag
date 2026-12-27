@@ -116,14 +116,28 @@ class GuardrailsClient:
 
     # -- the two checks -------------------------------------------------------
     async def check_input(
-        self, text: str, *, context: list[dict[str, str]] | None = None
+        self,
+        text: str,
+        *,
+        context: list[dict[str, str]] | None = None,
+        corpus: dict[str, Any] | None = None,
     ) -> GuardVerdict:
-        """Judge a user message before the model runs."""
+        """Judge a user message before the model runs.
+
+        `context` is the conversation so far (`[{role, content}]`), so a
+        follow-up like "and the second one?" is judged as the follow-up it is
+        and a jailbreak built up over several turns is visible as one. `corpus`
+        says what the user's documents are about (see `safety.corpus`), so a
+        question about their own security course is not judged as if it came
+        from nowhere.
+        """
         if not self._cfg.enabled or not self._cfg.check_input:
             return GuardVerdict.allow(checked=False)
         payload: dict[str, Any] = {"input": text, "policy_id": self._cfg.policy_id}
         if context:
             payload["context"] = context
+        if corpus:
+            payload["corpus"] = corpus
         return await self._post("/v1/guard/input", payload)
 
     async def check_output(
@@ -133,6 +147,7 @@ class GuardrailsClient:
         *,
         docs: list[dict[str, str]] | None = None,
         system_prompt: str | None = None,
+        corpus: dict[str, Any] | None = None,
     ) -> GuardVerdict:
         """Judge the model's answer after the fact.
 
@@ -153,6 +168,8 @@ class GuardrailsClient:
             payload["context_docs"] = docs
         if system_prompt:
             payload["system_prompt"] = system_prompt
+        if corpus:
+            payload["corpus"] = corpus
         return await self._post("/v1/guard/output", payload)
 
     # -- transport ------------------------------------------------------------

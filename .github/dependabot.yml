@@ -1,0 +1,36 @@
+# Weekly update pull requests, grouped so a week costs one PR per area. CI
+# tests each one like any other change; nothing merges by itself.
+#
+# Python is not listed: pyproject.toml sets floors, not pins, so every build
+# already resolves the newest allowed release, and version PRs would only
+# raise floors. Dependabot security updates (repository settings) still open
+# a PR when a Python dependency has a known vulnerability (docs/CI-CD.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    groups:
+      frontend-minor:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /admin
+    schedule:
+      interval: weekly
+    groups:
+      admin-minor:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5

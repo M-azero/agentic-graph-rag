@@ -26,6 +26,10 @@ dependencies = [
   "python-multipart>=0.0.9",
   "slowapi>=0.1.9",          # request rate limiting
   "prometheus-client>=0.20", # /metrics
+  # MCP server: Claude, ChatGPT, Claude Code and other agents use the RAG as a
+  # tool (graphrag/mcp). Pinned to the 2.x line the OAuth layer was written
+  # against: it subclasses SDK auth types, so a minor bump is worth a re-test.
+  "mcp>=2.4.1,<2.5",
   # --- background jobs ---
   "arq>=0.26",               # Redis-backed ingest queue (opt-in worker process)
   # Durable agent memory. Postgres is the production backend (it lets the

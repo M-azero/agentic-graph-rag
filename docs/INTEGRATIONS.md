@@ -267,7 +267,9 @@ features' internals.
 
 - **Guardrails, live end-to-end.** The RAG `GuardrailsClient` against a running
   guardrails server (mock judge): benign input `allow`, prompt-injection `block`
-  (deterministic rule), and an answer containing a key + email redacted to
+  (deterministic rule at the time; since `rule_action: judge` became the default
+  the phrase rule flags and the judge decides, so a mock judge needs
+  `MOCK_INJECTION` to block), and an answer containing a key + email redacted to
   `[REDACTED:OPENAI_KEY]` / `[REDACTED:EMAIL]` via `sanitized_output`.
 - **Guardrails, unit.** `tests/unit/test_safety_guardrails.py` — disabled no-op,
   verdict parsing, fail-open vs. fail-closed, per-direction toggles.

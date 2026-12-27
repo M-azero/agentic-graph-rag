@@ -27,7 +27,10 @@ class _Graph:
         self.seed_ks.append(k)
         return ["acme"]
 
-    def expand_chunks(self, seeds, hops=2, limit=12):
+    def scored_entities(self, query, k=5):
+        return [(name, 1.0) for name in self.fulltext_entities(query, k)]
+
+    def expand_chunks(self, seeds, hops=2, limit=12, weights=None):
         self.expand.append((hops, limit))
         return []
 

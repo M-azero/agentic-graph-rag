@@ -1,0 +1,148 @@
+name: Deploy
+
+# Ships one commit of main to the server, over SSH, as scripts/deploy.sh. The
+# key this job holds can run nothing else there: its authorized_keys entry
+# forces the script, and the script accepts only "deploy <sha>", "rollback"
+# and "status". One-time setup, rollback and the rest: docs/CI-CD.md.
+#
+# This repository is public and so are these logs. The host lives in a secret,
+# so GitHub masks it; the script prints nothing about the server's config; and
+# no environment URL is set, because the deployments page would show it.
+
+on:
+  # From CI, after every check on a push to main has passed.
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to deploy
+        type: string
+        required: true
+  # By hand, from the Actions tab.
+  workflow_dispatch:
+    inputs:
+      action:
+        description: deploy a commit of main, roll back to the previous deploy, or show what runs
+        type: choice
+        options: [deploy, rollback, status]
+        default: deploy
+      ref:
+        description: The branch or commit to deploy (deploy only)
+        type: string
+        default: main
+      skip_preflight:
+        description: Skip preflight's real call to each provider (deploy only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash   # adds pipefail to the default bash -e
+
+jobs:
+  deploy:
+    name: ${{ inputs.action || 'deploy' }}
+    runs-on: ubuntu-latest
+    # Holds the secrets below, and asks its reviewer before this job starts.
+    environment: production
+    # One at a time, and a deploy that started always finishes: a newer one
+    # waits, and replaces any older one still waiting.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    # A cold build on the server, preflight, migrations and the health wait.
+    timeout-minutes: 45
+    steps:
+      - name: Say what to do
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ inputs.action || 'deploy' }}
+          REF: ${{ inputs.ref }}
+          SKIP_PREFLIGHT: ${{ inputs.skip_preflight }}
+        run: |
+          case "$ACTION" in
+            rollback|status) echo "request=$ACTION" >>"$GITHUB_OUTPUT"; exit 0 ;;
+            deploy) ;;
+            *) echo "::error::unknown action: $ACTION"; exit 1 ;;
+          esac
+          if ! [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$REF" == *..* ]]; then
+            echo "::error::not a branch or commit: $REF"
+            exit 1
+          fi
+          # A branch name or a short sha becomes the full sha the server wants.
+          if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then
+            sha="$REF"
+          else
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)"
+          fi
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::$REF did not resolve to a commit"
+            exit 1
+          fi
+          request="deploy $sha"
+          if [ "$SKIP_PREFLIGHT" = true ]; then
+            request="$request --skip-preflight"
+          fi
+          echo "deploying $sha"
+          echo "request=$request" >>"$GITHUB_OUTPUT"
+
+      - name: Run it on the server
+        env:
+          REQUEST: ${{ steps.request.outputs.request }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          for name in DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS DEPLOY_HOST; do
+            if [ -z "${!name}" ]; then
+              echo "::error::the production environment has no $name secret (docs/CI-CD.md)"
+              exit 1
+            fi
+          done
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          # A key pasted from Windows carries CRs, which ssh rejects.
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' >"$dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' >"$dir/known_hosts"
+          chmod 600 "$dir/key"
+
+          # Host keys are pinned: no first-use trust, no prompt. Keepalives
+          # notice a dead link; the deploy itself carries on without us.
+          code=0
+          ssh -i "$dir/key" -p "${DEPLOY_PORT:-22}" \
+            -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=6 \
+            -o LogLevel=ERROR \
+            "${DEPLOY_USER:-deploy}@$DEPLOY_HOST" "$REQUEST" || code=$?
+          if [ "$code" -eq 255 ]; then
+            echo "::error::The SSH connection failed or dropped. A deploy that had started finishes on its own: run this workflow with action 'status' to see how it ended."
+          fi
+          exit "$code"
+
+      # The server checked itself over localhost. This checks the way users
+      # come in: DNS, TLS and the proxy. curl stays silent on failure, so an
+      # error message cannot print the address.
+      - name: Check the public site
+        if: steps.request.outputs.request != 'status'
+        env:
+          URL: ${{ secrets.PUBLIC_HEALTH_URL }}
+        run: |
+          if [ -z "$URL" ]; then
+            echo "no PUBLIC_HEALTH_URL secret: skipped"
+            exit 0
+          fi
+          for _ in $(seq 12); do
+            if curl -fs --max-time 10 -o /dev/null "$URL"; then
+              echo "the public site answers"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The server reports healthy, but the public site does not answer: look at the proxy, DNS and TLS."
+          exit 1

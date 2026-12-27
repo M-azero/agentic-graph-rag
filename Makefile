@@ -86,8 +86,11 @@ test-integration: ## Run integration tests (needs Postgres; set GRAPHRAG_TEST_DA
 test-all: ## Run every test (needs Postgres + Neo4j + Redis up)
 	pytest
 
-eval: ## Score retrieval + answers against the golden set (needs the stack up)
-	GRAPHRAG_PROFILE=$(PROFILE) python scripts/eval.py
+eval: ## Score retrieval, the gate, answers and the guard (needs the stack up; docs/EVALUATION.md)
+	GRAPHRAG_PROFILE=$(PROFILE) python scripts/eval.py $(ARGS)
+
+eval-quick: ## Retrieval, gate and guard only: no answer tokens
+	GRAPHRAG_PROFILE=$(PROFILE) python scripts/eval.py --no-answers $(ARGS)
 
 web: ## Build both web apps (type-checks them too)
 	cd frontend && npm ci && npm run build
@@ -136,13 +139,13 @@ proxy-check: ## Validate docker/Caddyfile without deploying it
 	docker run --rm -v "$(CURDIR)/docker/Caddyfile:/etc/caddy/Caddyfile:ro" 	  -e SITE_ADDRESS=:80 -e TLS_EMAIL= -e MAX_UPLOAD_MB=25 	  caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
 lint: ## Lint & type-check
-	ruff check src tests migrations
+	ruff check src tests migrations scripts
 	mypy src
 
 fmt: ## Auto-format & fix
-	ruff check --fix src tests migrations
+	ruff check --fix src tests migrations scripts
 	ruff format src tests migrations
 
 .PHONY: help install setup migrate serve worker ingest admin unlock up down logs \
         up-features deploy deploy-down harden ports proxy-check web \
-        test test-integration test-all eval frontend lint fmt
+        test test-integration test-all eval eval-quick frontend lint fmt

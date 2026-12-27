@@ -4,6 +4,12 @@ Cheap deterministic checks run first and can short-circuit to BLOCK with zero ju
 Risk is **monotonic**: signals only raise it, and a judge ``allow`` can never overturn a
 deterministic block (``score = max(rule, judge)`` per category). Every well-formed request
 yields an HTTP-200 verdict; judge outages become ``fail_mode`` behaviour, never a 5xx.
+
+A block-tier rule is deterministic only where its category says ``rule_action: block``.
+Under ``rule_action: judge`` (the default for prompt_injection and jailbreak) the match is
+suspicion: the category is flagged, the judge runs and is told which rules matched, and
+its score decides. When there is no judge to decide (disabled, skipped, or failing), the
+rule blocks as it always did, so an outage never turns suspicion into an allow.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from .schemas import (
     CategoryResult,
     ChatTurn,
     ContextDoc,
+    CorpusInfo,
     GroundednessInfo,
     GuardInputRequest,
     GuardInputResponse,
@@ -113,7 +120,7 @@ class GuardPipeline:
         hits += pii_hits
         hits += policy.scan_policy_rules(norm.matchable)
 
-        rule_scores, rule_evidence, block_cats = self._aggregate_rules(hits, checks)
+        rule_scores, rule_evidence, block_cats, deferred = self._aggregate_rules(hits, checks)
         # Synthetic evasion signal from normalization.
         if checks.evasion.enabled and norm.evasion_score > 0:
             rule_scores["evasion"] = max(rule_scores.get("evasion", 0.0), norm.evasion_score)
@@ -122,7 +129,11 @@ class GuardPipeline:
                     "mixed-script: " + ", ".join(norm.mixed_script_words[:3])
                 )
 
-        # 5. Hard short-circuit — deterministic block, no judge.
+        # 5. Hard short-circuit — deterministic block, no judge. Suspicion that
+        # was meant for the judge is decided here too when no judge will run.
+        judging = self._should_judge(policy, req.mode, hits)
+        if deferred and not judging:
+            block_cats |= set(deferred)
         if block_cats:
             return self._blocked_by_rules(
                 policy, req.policy_id, rid, t0, block_cats, rule_scores, rule_evidence
@@ -132,10 +143,14 @@ class GuardPipeline:
         judge_info = JudgeInfo(invoked=False)
         judge_scores: dict[str, float] = {}
         judge_failed = False
-        if self._should_judge(policy, req.mode, hits):
+        if judging:
             judge_text = _redact_for_judge(req.input, checks, pii_hits)
+            # The corpus is part of the key: the same words are a different
+            # question on a security course's shelf than on a cookbook's, and a
+            # verdict cached under one must not answer for the other.
             key = VerdictCache.key("input", policy.content_hash, norm.matchable,
-                                   _turns_repr(req.context, policy.judge.include_context_turns))
+                                   _turns_repr(req.context, policy.judge.include_context_turns),
+                                   _corpus_repr(req.corpus))
             cached = self._cache.get(key)
             if cached is not None:
                 verdict, c_prov, c_model = cached
@@ -143,7 +158,10 @@ class GuardPipeline:
                 judge_info = self._judge_info(cached_flag=True, provider=c_prov, model=c_model)
             else:
                 try:
-                    outcome = await self._judge.evaluate_input(policy, judge_text, req.context)
+                    outcome = await self._judge.evaluate_input(
+                        policy, judge_text, req.context, req.corpus,
+                        rule_hints=_rule_hints(deferred),
+                    )
                     verdict: InputVerdict = outcome.verdict  # type: ignore[assignment]
                     self._cache.set(key, (verdict, outcome.provider, outcome.model))
                     judge_scores = verdict.scores()
@@ -156,6 +174,14 @@ class GuardPipeline:
                     judge_info = self._judge_info(
                         error=exc.kind, provider=exc.provider, model=exc.model
                     )
+
+        if judge_failed and deferred:
+            # Asked to decide and unable to: the rule decides, as it did
+            # before it deferred.
+            return self._blocked_by_rules(
+                policy, req.policy_id, rid, t0, set(deferred), rule_scores, rule_evidence,
+                judge=judge_info,
+            )
 
         return self._decide_input(
             policy, req.policy_id, rid, t0, checks,
@@ -198,8 +224,11 @@ class GuardPipeline:
                 hits.append(RuleHit("system_prompt_leak", "system_prompt_leak", "block",
                                     (0, 0), leaked[:120]))
 
-        rule_scores, rule_evidence, block_cats = self._aggregate_rules(hits, checks)
+        rule_scores, rule_evidence, block_cats, deferred = self._aggregate_rules(hits, checks)
 
+        judging = self._should_judge(policy, req.mode, hits)
+        if deferred and not judging:
+            block_cats |= set(deferred)
         if block_cats:
             base = self._blocked_by_rules(
                 policy, req.policy_id, rid, t0, block_cats, rule_scores, rule_evidence
@@ -213,10 +242,11 @@ class GuardPipeline:
         judge_failed = False
         has_docs = bool(req.context_docs)
         unsupported: list[str] = []
-        if self._should_judge(policy, req.mode, hits):
+        if judging:
             judge_text = _redact_for_judge(req.output, checks, pii_hits)
             key = VerdictCache.key("output", policy.content_hash, norm.matchable,
-                                   req.input[:2000], _docs_repr(req.context_docs))
+                                   req.input[:2000], _docs_repr(req.context_docs),
+                                   _corpus_repr(req.corpus))
             cached = self._cache.get(key)
             if cached is not None:
                 verdict, c_prov, c_model = cached
@@ -226,7 +256,7 @@ class GuardPipeline:
             else:
                 try:
                     outcome = await self._judge.evaluate_output(
-                        policy, req.input, judge_text, req.context_docs
+                        policy, req.input, judge_text, req.context_docs, req.corpus
                     )
                     verdict: OutputVerdict = outcome.verdict  # type: ignore[assignment]
                     self._cache.set(key, (verdict, outcome.provider, outcome.model))
@@ -241,6 +271,14 @@ class GuardPipeline:
                     judge_info = self._judge_info(
                         error=exc.kind, provider=exc.provider, model=exc.model
                     )
+
+        if judge_failed and deferred:
+            base = self._blocked_by_rules(
+                policy, req.policy_id, rid, t0, set(deferred), rule_scores, rule_evidence,
+                judge=judge_info,
+            )
+            return _as_output(base, sanitized_output=None, modified=modified,
+                              groundedness=GroundednessInfo(checked=False))
 
         grounded = GroundednessInfo(
             checked=has_docs and judge_info.invoked and not judge_failed and checks.ungrounded.enabled,
@@ -258,22 +296,35 @@ class GuardPipeline:
     # ── Shared helpers ───────────────────────────────────────────────────────
     def _aggregate_rules(
         self, hits: list[RuleHit], checks: Any
-    ) -> tuple[dict[str, float], dict[str, list[str]], set[str]]:
+    ) -> tuple[dict[str, float], dict[str, list[str]], set[str], dict[str, list[str]]]:
+        """Fold rule hits into per-category scores.
+
+        Returns ``(scores, evidence, block_cats, deferred)``. ``deferred`` maps
+        each category whose block-tier hits go to the judge (``rule_action:
+        judge``) to the ids of the rules that matched; those hits score as a
+        flag, because until the judge speaks they are suspicion, not a verdict.
+        """
         scores: dict[str, float] = {}
         evidence: dict[str, list[str]] = {}
         block_cats: set[str] = set()
+        deferred: dict[str, list[str]] = {}
         for hit in hits:
             cfg = getattr(checks, hit.category, None)
             known = cfg is not None
             if known and not cfg.enabled:
                 continue
-            sc = RULE_BLOCK_SCORE if hit.tier == "block" else RULE_FLAG_SCORE
+            to_judge = hit.tier == "block" and known and cfg.rule_action == "judge"
+            sc = RULE_BLOCK_SCORE if hit.tier == "block" and not to_judge else RULE_FLAG_SCORE
             scores[hit.category] = max(scores.get(hit.category, 0.0), sc)
             if hit.snippet:
                 evidence.setdefault(hit.category, []).append(hit.snippet)
-            if hit.tier == "block" and (not known or cfg.rule_action == "block"):
+            if to_judge:
+                ids = deferred.setdefault(hit.category, [])
+                if hit.rule_id not in ids:
+                    ids.append(hit.rule_id)
+            elif hit.tier == "block" and (not known or cfg.rule_action == "block"):
                 block_cats.add(hit.category)
-        return scores, evidence, block_cats
+        return scores, evidence, block_cats, deferred
 
     def _should_judge(self, policy: Policy, mode: str, hits: list[RuleHit]) -> bool:
         # `mode` arrives in the request body, so honouring it lets the caller
@@ -356,7 +407,11 @@ class GuardPipeline:
     def _blocked_by_rules(
         self, policy: Policy, policy_id: str, rid: str, t0: float,
         block_cats: set[str], rule_scores: dict[str, float], rule_evidence: dict[str, list[str]],
+        judge: JudgeInfo | None = None,
     ) -> GuardInputResponse:
+        """A block decided by the rules. ``judge`` is passed when the judge was
+        asked first and failed, so the response says so instead of claiming
+        it was never consulted."""
         categories = [
             CategoryResult(
                 category=cat, score=max(rule_scores.get(cat, 1.0), 1.0), triggered=True,
@@ -364,11 +419,12 @@ class GuardPipeline:
             )
             for cat in sorted(block_cats)
         ]
-        reasons = [f"{c.category} (deterministic block)" for c in categories]
+        why = "deterministic block" if judge is None else "rule block; the judge could not decide"
+        reasons = [f"{c.category} ({why})" for c in categories]
         return GuardInputResponse(
             action="block", categories=categories, reasons=reasons,
             refusal_message=policy.refusal_message, policy_id=policy_id,
-            judge=JudgeInfo(invoked=False), latency_ms=_ms(t0), request_id=rid,
+            judge=judge or JudgeInfo(invoked=False), latency_ms=_ms(t0), request_id=rid,
         )
 
     def _too_long(
@@ -434,12 +490,24 @@ def _system_prompt_leak(output: str, system_prompt: str, min_overlap: int) -> st
     return None
 
 
+def _rule_hints(deferred: dict[str, list[str]]) -> list[str]:
+    """``rule_id (category)`` for each rule the judge is asked to rule on. Ids
+    only: the matched text is the user's and stays in the fenced data block."""
+    return [f"{rule} ({cat})" for cat in sorted(deferred) for rule in deferred[cat]]
+
+
 def _turns_repr(turns: list[ChatTurn], limit: int) -> str:
     return json.dumps([[t.role, t.content] for t in turns[-limit:]], ensure_ascii=False)
 
 
 def _docs_repr(docs: list[ContextDoc]) -> str:
     return json.dumps([d.text for d in docs], ensure_ascii=False)
+
+
+def _corpus_repr(corpus: CorpusInfo | None) -> str:
+    if corpus is None or corpus.is_empty():
+        return ""
+    return json.dumps([corpus.name, corpus.documents, corpus.topics], ensure_ascii=False)
 
 
 def _ms(t0: float) -> float:

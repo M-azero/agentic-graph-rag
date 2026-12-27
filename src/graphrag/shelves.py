@@ -135,6 +135,25 @@ async def shelf_by_id(db, owner: uuid.UUID | None, shelf_id: uuid.UUID | None) -
     return ShelfRef.from_row(row) if row is not None else ShelfRef.default()
 
 
+async def shelf_uses_external_tools(db, user, ref: ShelfRef) -> bool:
+    """Whether the shelf's owner let it use the operator's outside tools.
+
+    Read on demand rather than carried on `ShelfRef`: only a deployment with
+    outside tools configured ever asks, and the implicit default shelf has no
+    row at all until its owner switches this on.
+    """
+    owner = account_uuid(user)
+    if db is None or owner is None:
+        return False
+    query = select(Shelf.external_tools).where(Shelf.user_id == owner)
+    query = (
+        query.where(Shelf.id == ref.id) if ref.id is not None
+        else query.where(Shelf.is_default.is_(True))
+    )
+    async with session_scope(db) as s:
+        return bool((await s.execute(query)).scalar_one_or_none())
+
+
 async def ensure_default(db, owner: uuid.UUID | None) -> ShelfRef:
     """The user's default shelf row, created if it is missing.
 

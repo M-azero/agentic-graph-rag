@@ -45,6 +45,10 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ""),
       },
+      // OAuth discovery for connected AI apps lives at the origin root, not
+      // under /api, and is forwarded unstripped — as docker/Caddyfile does.
+      "/.well-known/oauth-authorization-server": { target: "http://localhost:8000" },
+      "/.well-known/oauth-protected-resource": { target: "http://localhost:8000" },
     },
   },
 });

@@ -34,7 +34,13 @@ from graphrag.api.deps import AuthUser, get_container, get_current_user, get_db,
 # the same citation review — and a second copy of that logic here would drift on
 # the first change to either, which would make the inspector a picture of a
 # pipeline that no longer exists.
-from graphrag.api.routers.query import _pick_model, live_tracer, run_question
+from graphrag.api.routers.query import (
+    choose_model,
+    guard_context,
+    live_tracer,
+    outside_tools,
+    run_question,
+)
 from graphrag.api.schemas import TraceRunRequest
 from graphrag.container import Container
 from graphrag.core.logging import get_logger
@@ -146,9 +152,12 @@ async def trace_query(
     store = _store(request)
     shelf = await shelf_for_request(db, user, req.shelf_id)
     preset = req.preset or shelf.preset
-    chosen = _pick_model(request, container, req.model)
-    model = container.chat_model(chosen.provider, chosen.model) if chosen else None
-    model_name = chosen.model if chosen else container.settings.llm.model
+    chosen = await choose_model(request, container, user, req.model)
+    model, model_name = chosen.model, chosen.name
+    # No conversation to show the guard (each traced run is a throwaway thread),
+    # but the shelf profile applies exactly as on /query.
+    guard_ctx = await guard_context(container, db, user, shelf, None)
+    external = await outside_tools(container, db, user, shelf)
 
     tracer = live_tracer(
         container,
@@ -165,6 +174,7 @@ async def trace_query(
             # conversation's memory or its transcript.
             thread_id=f"trace-{tracer.trace_id}",
             model=model, model_name=model_name, meta={"traced": True},
+            guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
         )
         return {
             "answer": done.answer,

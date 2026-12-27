@@ -98,6 +98,7 @@ class QueryService:
         meter: TokenMeter | None = None,
         shelf: str | None = None,
         preset: str | None = None,
+        review_model=None,
     ) -> QueryResult:
         """Answer with review: research, check the citations, repair or
         re-retrieve, then return.
@@ -118,6 +119,7 @@ class QueryService:
                 user_id=tenant.user_id,
                 model=model,
                 meter=meter,
+                review_model=review_model,
             )
         tokens_in, tokens_out = meter.totals
         return QueryResult(
