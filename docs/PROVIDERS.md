@@ -148,12 +148,20 @@ doesn't always deliver all of them:
 - **Extraction is gemma4, not gemma3.** On notes dense with transition tables,
   gemma3:4b ignores "skip document-local labels" and fills the graph with state
   names (`Q0`..`Q16`); gemma4 on the same prompt returns none.
+- **The agent needs `tools`.** A chat model must list `tools` in `ollama show`,
+  because the agent retrieves by calling tools. `gemma3:4b` has none: fine for
+  OCR, useless as the agent.
 
 They're 3.3 GB each and won't co-reside on a 6 GB card, so ingest swaps models
 once per document. On a larger card both stay resident and it costs nothing.
 
-The lesson generalises: **the capability list is a claim, not a guarantee.** Test
-one page, one chunk, one query against the model you plan to use.
+The lesson generalises: **the capability list is a claim, not a guarantee.** It
+reliably rules models *out* (no `tools`, no agent; no `embedding`, no embedder),
+but it doesn't prove what works. A GGUF named `Qwen3-VL-Reranker` reports no
+`vision` at all despite the "VL", and scores an irrelevant document 10/10: it
+reranks nothing. Both kinds of failure are silent: ingest still reports
+`status=done` and queries still return an answer. Test one page, one chunk, one
+query against the model you plan to use.
 
 ### Size the model to the card
 
@@ -171,6 +179,12 @@ qwen2.5 is the stronger model with working tool calling, and it still loses by
 on GPU even at 4096). `ollama ps` is the test: below `100% GPU` you're paying for
 weights you can't use. On a bigger card this flips, which is why it's a config
 key rather than a default.
+
+The context length matters as much as the model. Ollama sizes its KV cache from
+`num_ctx`, and that cache, not the weights, is usually what spills a model onto
+the CPU: gemma4 at Ollama's default context takes 9.9 GB and runs 71% on CPU, but
+at `num_ctx: 8192` it takes 3.3 GB and runs 100% on GPU. 4096 is also 3.3 GB;
+16384 is where it falls off the card.
 
 ### One context per model, everywhere it appears
 
@@ -203,6 +217,20 @@ ollama pull gemma4:12b        # chat — steadier tool calling
 make setup PROFILE=local-gemma
 make up
 ```
+
+### Embedding models
+
+`bge-m3:latest` (1024 dimensions, multilingual) is the local default.
+`nomic-embed-text` (768) and `mxbai-embed-large` (1024) also work, as does any
+API provider. Two catches:
+
+- When the model name is an Ollama tag, point `embeddings.tokenizer` at the
+  matching Hugging Face repo. Ollama tags aren't repo ids, and chunk sizing
+  silently degrades without it.
+- Changing the model changes the vectors, and changing the dimensions changes
+  the width every vector table was created with. Re-embed what is stored with
+  `scripts/reembed.py` instead of mixing models ([DEPLOYMENT.md](DEPLOYMENT.md),
+  "Changing the embedding model").
 
 ## Running on cloud APIs
 
