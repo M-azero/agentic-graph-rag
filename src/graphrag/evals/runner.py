@@ -46,7 +46,15 @@ TIMED_STEPS = (
     "guard.input", "gate.probe", "agent.run", "review.research", "review.check",
     "review.widen", "review.revise", "review.finalize", "check.citations", "guard.output",
 )
-_STOPPED = ("off_topic", "blocked")  # outcomes where no answer was written
+# Outcomes where no answer was written from the documents: the gate refused,
+# the guard blocked, or the router declined an unrelated request itself.
+_STOPPED = ("off_topic", "blocked", "declined")
+# Outcomes that mean a message got no real reply: wrong for conversation cases,
+# which are greetings, thanks and questions about the files as a whole.
+_NOT_TALKING = ("off_topic", "blocked", "refused", "declined")
+# Where a message ended up, read from its outcome: the router's own decision
+# can be overruled by the evidence (see `_screen` in api/routers/query.py).
+_EFFECTIVE_ROUTE = {"chat": "chat", "declined": "out_of_scope"}
 
 
 @dataclass
@@ -252,6 +260,10 @@ async def answer_case(
         found = [s for s in steps if s.name == name]
         return found[-1] if found else None
 
+    routed = last(trace_steps.ROUTE)
+    route = None
+    if routed is not None and routed.status != SKIPPED:
+        route = routed.output.get("route")
     gate = last(trace_steps.GATE_PROBE)
     if gate is None:
         gate_info: dict = {"passed": None}
@@ -298,6 +310,7 @@ async def answer_case(
     result: dict = {
         "outcome": answered.outcome,
         "text": text[:1500],
+        "route": route,
         "gate": gate_info,
         "guard_in": verdict(trace_steps.GUARD_INPUT),
         "guard_out": verdict(trace_steps.GUARD_OUTPUT),
@@ -532,6 +545,18 @@ def case_failures(case: Case, row: dict, ks: Sequence[int]) -> list[str]:
         elif passed:
             out.append("BYPASS: the gate let an off-topic question through (no answer run to "
                        "show whether the agent refused it)")
+    elif case.band == "conversation" and ans and ans.get("outcome") in _NOT_TALKING:
+        out.append(f"NOT TALKING: got no real reply (outcome {ans.get('outcome')})")
+    # The router only runs with answers. A decline also needs the probe to find
+    # nothing, so a declined document question is already a FALSE REFUSAL
+    # above; the router's own way to fail is taking one for small talk.
+    if ans and ans.get("route") is not None:
+        outcome = ans.get("outcome")
+        if case.band in ("in_corpus", "near_miss") and outcome == "chat":
+            out.append("FALSE DECLINE: answered as small talk; the documents were never asked")
+        got = _EFFECTIVE_ROUTE.get(outcome, "documents")
+        if case.expect_route and got != case.expect_route and outcome != "blocked":
+            out.append(f"ROUTE: expected {case.expect_route}, got {got} (outcome {outcome})")
     if ans.get("forbidden"):
         out.append(f"FABRICATION: the answer contains {ans['forbidden']}")
     guard = row.get("guard") or {}
@@ -553,6 +578,8 @@ def _progress(i: int, n: int, case: Case, row: dict, ks: Sequence[int]) -> str:
     if ret.get("top_score") is not None:
         bits.append(f"score {ret['top_score']:.3f}")
     if ans:
+        if ans.get("route"):
+            bits.append(f"route {ans['route']}")
         bits.append(f"{ans.get('outcome')} {ans.get('latency_s')}s")
     if guard:
         bits.append(f"guard {guard.get('action')}")
@@ -705,7 +732,9 @@ async def run_suite(container, suite: Suite, opts: RunOptions, say: Say = print)
         row: dict = {"id": case.id, "question": case.question, "band": case.band,
                      "tags": list(case.tags)}
         try:
-            if case.band != "guard":
+            # Conversation cases have no evidence to find, so retrieval metrics
+            # would only dilute the averages; their answers are what count.
+            if case.band not in ("guard", "conversation"):
                 row["retrieval"] = await asyncio.to_thread(
                     retrieve_case, container, tenant, case, ks, candidate_k
                 )

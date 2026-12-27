@@ -50,10 +50,38 @@ class GuardVerdict:
     categories: list[dict[str, Any]] = field(default_factory=list)
     checked: bool = True
     error: str | None = None
+    # The output direction's groundedness result: the judge's score and the
+    # statements it found unsupported (verbatim quotes, when it gave them).
+    groundedness_score: float | None = None
+    unsupported_claims: list[str] = field(default_factory=list)
 
     @property
     def blocked(self) -> bool:
         return self.action == "block"
+
+    def blocked_only_for(self, *categories: str) -> bool:
+        """Whether this is a block that only `categories` asked for.
+
+        The guard reports every category it scored, with the action each
+        earned. A groundedness block is answered by repairing the answer
+        (`agent/review/repair.py`), but only when nothing else asked for the
+        block too: an answer that is also harmful is withheld whatever its
+        grounding.
+        """
+        if not self.blocked or not categories:
+            return False
+        allowed = set(categories)
+        blocking = {
+            str(c.get("category"))
+            for c in self.categories
+            if isinstance(c, dict) and c.get("action") == "block"
+        }
+        if blocking:
+            return blocking <= allowed
+        # No per-category detail (an older guard): fall back to the reasons,
+        # which name the category first ("ungrounded (score 1.00, judge)").
+        reasons = [str(r).split(" ", 1)[0].strip().lower() for r in self.reasons]
+        return bool(reasons) and all(r in allowed for r in reasons)
 
     @property
     def flagged(self) -> bool:
@@ -197,6 +225,10 @@ class GuardrailsClient:
         refusal = body.get("refusal_message")
         if action == "block" and not refusal:
             refusal = _DEFAULT_REFUSAL
+        grounded = body.get("groundedness") or {}
+        if not isinstance(grounded, dict):
+            grounded = {}
+        score = grounded.get("score")
         return GuardVerdict(
             action=action,
             refusal_message=refusal,
@@ -205,4 +237,8 @@ class GuardrailsClient:
             reasons=list(body.get("reasons", []) or []),
             categories=list(body.get("categories", []) or []),
             checked=True,
+            groundedness_score=float(score) if isinstance(score, (int, float)) else None,
+            unsupported_claims=[
+                str(c) for c in (grounded.get("unsupported_claims") or []) if str(c).strip()
+            ],
         )

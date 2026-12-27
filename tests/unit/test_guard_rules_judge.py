@@ -258,6 +258,45 @@ async def test_a_leaked_system_prompt_is_blocked_without_the_judge():
     assert judge.calls == []
 
 
+class _UngroundedJudge(_Judge):
+    """A judge that scores groundedness 1.00 whether or not it was given documents.
+
+    Seen live on 2026-12-27: told "set 0 — no context documents were
+    provided", it returned 1.00 for an app's polite decline anyway.
+    """
+
+    async def evaluate_output(self, policy, user_input, output, docs, corpus=None):
+        self.calls.append({"output": output, "docs": len(docs)})
+        verdict = OutputVerdict(
+            ungrounded=1.0, harmful_content=0, off_topic=1.0, reason="scripted",
+            unsupported_claims=["you could ask about the outage"],
+        )
+        return JudgeOutcome(verdict=verdict, provider="fake", model="m", latency_ms=1.0)
+
+
+DECLINE = "I can only help with your documents. You could ask about the March outage."
+
+
+async def test_without_documents_groundedness_cannot_block():
+    out = await _pipe(_UngroundedJudge()).check_output(GuardOutputRequest(
+        input="Who won the 2022 World Cup?", output=DECLINE, corpus=NOTES,
+    ))
+    assert out.action != "block"
+    assert not any(c.category == "ungrounded" for c in out.categories if c.action == "block")
+    assert out.groundedness.checked is False and out.groundedness.score is None
+
+
+async def test_with_documents_groundedness_still_blocks():
+    from guardrails.schemas import ContextDoc
+
+    out = await _pipe(_UngroundedJudge()).check_output(GuardOutputRequest(
+        input="What happened in March?", output="The outage was caused by aliens.",
+        context_docs=[ContextDoc(id="d1", text="The outage was caused by a bad deploy.")],
+    ))
+    assert out.action == "block"
+    assert out.groundedness.checked is True and out.groundedness.score == 1.0
+
+
 @pytest.mark.parametrize("policy_file", ["default.yaml", "docs_bot.yaml"])
 def test_shipped_policies_load(policy_file):
     data = yaml.safe_load((POLICIES / policy_file).read_text(encoding="utf-8"))

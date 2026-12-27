@@ -20,6 +20,9 @@ const OUTCOME: Record<string, string> = {
   off_topic: "Off topic",
   blocked: "Withheld by the guard",
   redacted: "Answered, sensitive details removed",
+  repaired: "Answered, unsupported statements corrected",
+  chat: "Small talk, answered by the router",
+  declined: "Not about your documents, declined",
 };
 
 function Shell({

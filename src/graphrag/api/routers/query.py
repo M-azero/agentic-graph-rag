@@ -9,6 +9,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
+from dataclasses import replace as _with
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from prometheus_client import Counter
@@ -21,8 +22,12 @@ from graphrag.agent.review.citations import (
     available_sources,
     order_by_citation,
     source_key,
+    strip_fabricated,
     verify_citations,
 )
+from graphrag.agent.review.repair import repair_ungrounded
+from graphrag.agent.router import CHAT, DOCUMENTS, OUT_OF_SCOPE, RouteDecision, route_message
+from graphrag.agent.router import fallback as route_fallback
 from graphrag.agent.tools import allow_external_tools
 from graphrag.api.deps import AuthUser, get_container, get_db, get_query_service
 from graphrag.api.schemas import (
@@ -33,7 +38,7 @@ from graphrag.api.schemas import (
     Source,
     ToolCall,
 )
-from graphrag.api.streaming import LiveFinal, sse_live
+from graphrag.api.streaming import LiveFinal, mask_in_flight, sse_live
 from graphrag.byok import ActiveKey, ByokProviderError, describe_failure
 from graphrag.container import Container
 from graphrag.core.logging import get_logger
@@ -46,6 +51,7 @@ from graphrag.pipelines import QueryService
 from graphrag.retrieval.overview import about_the_shelf
 from graphrag.retrieval.reranker import CALIBRATED
 from graphrag.safety.corpus import shelf_profile
+from graphrag.safety.guardrails import GuardVerdict
 from graphrag.shelves import shelf_by_id, shelf_for_request, shelf_uses_external_tools
 from graphrag.trace import Tracer, step
 from graphrag.trace import steps as trace_steps
@@ -60,44 +66,83 @@ router = APIRouter(tags=["query"])
 log = get_logger(__name__)
 
 # Bound what the output guard sees: the groundedness check only needs the
-# retrieved evidence, and forwarding the whole corpus would be slow and could
-# trip the guard's own input-size caps.
-_MAX_GUARD_DOCS = 8
-_MAX_DOC_CHARS = 4000
+# evidence behind the answer, and the judge reads no more than its policy's
+# budget anyway (`safety.judge_doc_chars` / `judge_total_chars`).
+_MAX_GUARD_DOCS = 12
+
+# The reviser that corrects an ungrounded answer has no such limit, and the
+# more of the evidence it can see, the less it removes that was true.
+_REPAIR_DOC_CHARS = 4000
+_REPAIR_TOTAL_CHARS = 24000
+_MAX_REPAIR_DOCS = 16
 
 _REFUSAL = "I can't help with that request."
 
 
-# Of the eight, how many the graph tools' text may take. They come first: an
-# answer built from community summaries ("what are these files about?") has
-# nothing else to be judged against. Before, only chunks were sent, so the
-# judge called a correct overview "ungrounded" (1.00) and the guard withheld
-# it. The rest stay for chunks, which carry most answers.
-_MAX_GRAPH_DOCS = 3
-
-
-def _context_docs(sources, graph=()) -> list[dict[str, str]]:
+def _context_docs(
+    sources, graph=(), cited=frozenset(), *, per_doc: int = 2000, total: int = 8000,
+    max_docs: int = _MAX_GUARD_DOCS,
+) -> list[dict[str, str]]:
     """What the answer was built from, in the guard's `context_docs` shape
-    (enables the output-direction groundedness / hallucination check): the text
-    the graph tools returned, then the retrieved chunks."""
-    docs: list[dict[str, str]] = []
-    for g in graph:
-        text = g.get("text", "")
-        # A global_search result runs to twice the per-doc cap: split it
-        # rather than cut the communities at the end off.
-        for start in range(0, len(text), _MAX_DOC_CHARS):
-            if len(docs) >= _MAX_GRAPH_DOCS:
-                break
-            docs.append({
-                "id": f"{g.get('source', 'graph')}#{len(docs) + 1}",
-                "text": text[start : start + _MAX_DOC_CHARS],
-                "source": g.get("source", "graph"),
-            })
-    room = _MAX_GUARD_DOCS - len(docs)
-    docs += [
-        {"id": c.chunk_id, "text": c.text[:_MAX_DOC_CHARS], "source": c.source}
-        for c in sources[:room]
+    (enables the output-direction groundedness check), within the judge's
+    reading budget.
+
+    The judge reads at most `per_doc` characters of each document and stops at
+    `total` (the guard policy's `judge.max_context_doc_chars` and
+    `max_total_doc_chars`). Anything past those is cut on the other side
+    without a word, so it is cut here instead, deliberately:
+
+    - **Long texts are split at `per_doc`, not truncated.** global_search
+      text went out in 4,000-character slices to a judge that reads 2,000 of
+      each, so half of every summary was cut before the judge saw it: the
+      likely reason an overview of the files ("what are the files talking
+      about?") scored 1.00 ungrounded and was withheld, 2026-12-27.
+    - **The budget goes to what the answer cites first**, then to what it
+      retrieved but did not cite. An answer is judged against its evidence; a
+      passage that merely ranked well can wait.
+    - **Uncited graph text takes at most half of what is left** before the
+      passages get their turn, so a long community summary the answer did not
+      use cannot crowd out the chunks it did read. A cited one is the evidence
+      (an overview of the files is built from nothing else) and is not capped.
+    """
+    cited = {source_key(c) for c in cited}
+
+    def pieces(source: str, text: str, ident: str) -> list[dict[str, str]]:
+        return [
+            {
+                "id": ident if n == 1 else f"{ident}#{n}",
+                "text": text[start : start + per_doc],
+                "source": source,
+            }
+            for n, start in enumerate(range(0, len(text), per_doc), 1)
+        ]
+
+    graph_docs = [
+        pieces(str(g.get("source") or "graph"), str(g.get("text")), str(g.get("source") or "graph"))
+        for g in graph
+        if g.get("text")
     ]
+    chunk_docs = [pieces(c.source, c.text, c.chunk_id) for c in sources if c.text]
+
+    def is_cited(group: list[dict[str, str]]) -> bool:
+        return source_key(group[0]["source"]) in cited
+
+    first = [p for g in graph_docs + chunk_docs if is_cited(g) for p in g]
+    spare_graph = [p for g in graph_docs if not is_cited(g) for p in g]
+    spare_chunks = [p for g in chunk_docs if not is_cited(g) for p in g]
+    half = max(0, total - sum(len(p["text"]) for p in first)) // 2
+    head: list[dict[str, str]] = []
+    while spare_graph and sum(len(p["text"]) for p in head) < half:
+        head.append(spare_graph.pop(0))
+
+    docs: list[dict[str, str]] = []
+    budget = total
+    for piece in first + head + spare_chunks + spare_graph:
+        if len(docs) >= max_docs or budget <= 0:
+            break
+        piece = {**piece, "text": piece["text"][:budget]}
+        budget -= len(piece["text"])
+        docs.append(piece)
     return docs
 
 
@@ -483,8 +528,9 @@ async def outside_tools(container: Container, db, user: AuthUser, shelf) -> bool
 async def guard_context(
     container: Container, db, user: AuthUser, shelf, thread_id: str | None
 ) -> GuardContext:
-    """History and shelf profile for the guard — fetched only when it is on."""
-    if not container.guardrails.enabled:
+    """History and shelf profile for the guard and the router — fetched only
+    when one of them is on."""
+    if not container.guardrails.enabled and not container.settings.router.enabled:
         return GuardContext()
     history, corpus = await asyncio.gather(
         _recent_turns(db, thread_id),
@@ -518,7 +564,8 @@ async def _guard_input(guard, question: str, ctx: GuardContext | None = None):
 
 
 async def _guard_output(
-    guard, question: str, answer: str, sources, graph=(), corpus: dict | None = None
+    guard, question: str, answer: str, sources, graph=(), corpus: dict | None = None,
+    cited=frozenset(), cfg=None,
 ):
     """The output guard, traced. Returns the verdict, or None when off.
 
@@ -529,7 +576,8 @@ async def _guard_output(
     would have been blocked as a leak. The prompt never reaches the judge; the
     guard uses it only for that local comparison.
     """
-    docs = _context_docs(sources, graph)
+    budget = {"per_doc": cfg.judge_doc_chars, "total": cfg.judge_total_chars} if cfg else {}
+    docs = _context_docs(sources, graph, cited, **budget)
     with step(trace_steps.GUARD_OUTPUT, answer=answer, docs=len(docs)) as s:
         if not guard.enabled:
             s.skip("safety.enabled is false")
@@ -538,17 +586,72 @@ async def _guard_output(
             question, answer, docs=docs,
             system_prompt=leak_reference(), corpus=corpus,
         )
+        ungraded = not docs and verdict.blocked_only_for("ungrounded")
+        if ungraded:
+            verdict = _without_grounding(verdict, answer)
         s.output(
             action=verdict.action,
             blocked=verdict.blocked,
             flagged=verdict.flagged,
             modified=verdict.modified,
             reasons=list(verdict.reasons),
+            groundedness=verdict.groundedness_score,
+            unsupported=list(verdict.unsupported_claims)[:8],
+            grounding_ignored=ungraded,
         )
         return verdict
 
 
-async def _gate(service, question, container, tenant, meter, shelf, external=False):
+def _without_grounding(verdict: GuardVerdict, answer: str) -> GuardVerdict:
+    """A block that rests on groundedness alone, ruled with no evidence.
+
+    Nothing was sent to ground the text against, and the guard's own prompt
+    tells its judge to score groundedness 0 then. Its judge does not always
+    listen: on 2026-12-27 it scored the router's polite decline of "Who won
+    the 2022 World Cup?" as 1.00 ungrounded, and the guard blocked it, because
+    its decision reads every judge score. Such a block is a flag. A blocked
+    verdict carries no sanitized text, so what is unmistakable on sight (an
+    e-mail address, a credential) is masked here instead; harm, a leak or
+    personal data scored as such are their own categories and still block.
+    """
+    masked = mask_in_flight(answer)
+    return _with(
+        verdict, action="flag", refusal_message=None,
+        sanitized_output=masked if masked != answer else None, modified=masked != answer,
+    )
+
+
+async def _route(container: Container, question: str, ctx: GuardContext, meter) -> RouteDecision:
+    """The router, traced (`agent/router.py`). Never raises."""
+    cfg = container.settings.router
+    with step(trace_steps.ROUTE, question=question, context_turns=len(ctx.history)) as s:
+        if not cfg.enabled:
+            s.skip("router.enabled is false")
+            return route_fallback(question)
+        try:
+            llm = container.router_llm
+        except Exception as exc:  # a misconfigured chain must not fail the question
+            log.warning("router_unavailable", error=str(exc)[:200])
+            llm = None
+        decision = await route_message(
+            llm, question, history=ctx.history, profile=ctx.corpus,
+            turns=cfg.history_turns, timeout_s=cfg.timeout_s,
+            callbacks=[meter] if meter is not None else None,
+        )
+        s.output(
+            route=decision.route,
+            standalone=decision.standalone,
+            overview=decision.overview,
+            reply=decision.reply,
+            decided_by=decision.decided_by,
+            error=decision.error,
+        )
+        return decision
+
+
+async def _gate(
+    service, question, container, tenant, meter, shelf, external=False, overview=None,
+):
     """The closed-domain gate, traced. Returns True when the question passes.
 
     The step records the score the decision turned on and the threshold it was
@@ -560,6 +663,10 @@ async def _gate(service, question, container, tenant, meter, shelf, external=Fal
     scores every one near zero, yet it is in scope by definition. It still
     needs a non-empty probe — an empty shelf has nothing to give an overview
     of. See `retrieval/overview.py`.
+
+    `overview` is the router's view of the same thing, as an async callable:
+    the probe may start before the router has decided, and the verdict is only
+    awaited when the score falls short and the phrase test did not settle it.
     """
     min_rel = container.settings.retrieval.min_relevance
     with step(trace_steps.GATE_PROBE, question=question, min_relevance=min_rel) as s:
@@ -576,7 +683,13 @@ async def _gate(service, question, container, tenant, meter, shelf, external=Fal
         probe = await _probe(service, question, tenant, meter, shelf)
         applies = bool(probe) and _gate_applies(probe)
         below = applies and probe[0].score < min_rel
-        overview = bool(probe) and below and about_the_shelf(question)
+        overview_ask = bool(probe) and below and about_the_shelf(question)
+        if bool(probe) and below and not overview_ask and overview is not None:
+            try:
+                overview_ask = bool(await overview())
+            except Exception as exc:
+                log.debug("overview_hint_failed", error=str(exc))
+        overview = overview_ask
         passed = bool(probe) and (not below or overview)
         _GATE.labels(
             outcome="empty" if not probe else
@@ -597,42 +710,100 @@ async def _gate(service, question, container, tenant, meter, shelf, external=Fal
         return passed
 
 
+async def _settle(task) -> None:
+    """Let a task whose verdict no longer matters finish, so its trace step is
+    complete and its spend is on the meter."""
+    if task is None:
+        return
+    try:
+        await task
+    except Exception as exc:
+        log.debug("screen_task_failed", error=str(exc))
+
+
 async def _screen(
     guard, question: str, guard_ctx: GuardContext, service, container, tenant,
-    meter, shelf, external=False,
+    meter, shelf, external=False, use_router: bool = True,
 ):
-    """The input guard and the relevance gate, side by side.
+    """The input guard, the router and the relevance gate, side by side.
 
-    Each needs only the question: the guard judges it, the gate's probe
-    retrieves for it. One after the other they cost their sum, measured at
-    about 1.4 s and 3.4 s a question (docs/EVALUATION.md), which put an
-    off-topic refusal at 6-9 s. Side by side they cost the longer of the two.
+    The guard judges the question, the router decides what kind of message it
+    is, and the gate's probe retrieves for it. One after the other they cost
+    their sum, measured at about 1.4 s for the guard and 3.4 s for the probe
+    (docs/EVALUATION.md); side by side they cost the longest.
 
-    The decision is the one the sequential code made: a block outranks an
-    off-topic refusal. A blocked question's probe has run for nothing and is
-    booked like any other spend (see `run_question`). It only embeds and
-    reranks, so nothing that writes text reads the question before the guard
-    has passed it.
+    The probe can only start early when the question stands on its own. In a
+    conversation, "and the second one?" probed as typed matches nothing and
+    was refused as off-topic, so there it waits for the router's standalone
+    rewrite and probes with that.
 
-    Returns (the input verdict or None, whether the gate passed).
+    The decision order: a guard block outranks everything; then small talk,
+    which the router answers itself; then the evidence. The router reads only
+    a short profile of the shelf, so its "unrelated" is a suggestion the probe
+    checks: run over the eval suite, the router alone declined 11 of 45
+    questions the documents answer or name ("When is Lab 4 due?", asked of a
+    course whose profile never mentions labs). A request is declined only when
+    the router calls it unrelated AND nothing in the documents matches it;
+    when the documents do match, it is a document question. A blocked
+    question's probe has run for nothing and is booked like any other spend
+    (see `run_question`). Nothing that writes an answer reads the question
+    before the guard has passed it: the probe only embeds and reranks, and the
+    router's reply is discarded on a block.
+
+    `use_router=False` skips the router: `/compare` phrases its own question
+    from the subjects it was given, so there is no message to classify.
+
+    Returns (the input verdict or None, the route decision, whether the gate
+    passed, a probe still running): small talk does not wait for the probe it
+    needs no answer from. The caller settles it alongside the reply's
+    screening, so it is still paid for.
     """
-    gate = asyncio.ensure_future(
-        _gate(service, question, container, tenant, meter, shelf, external)
+    router = (
+        asyncio.ensure_future(_route(container, question, guard_ctx, meter))
+        if use_router else None
     )
+
+    async def overview_hint() -> bool:
+        if router is None:
+            return False
+        return (await asyncio.shield(router)).overview
+
+    gate = None
+    if not guard_ctx.history:
+        gate = asyncio.ensure_future(
+            _gate(service, question, container, tenant, meter, shelf, external,
+                  overview=overview_hint)
+        )
     try:
         v_in = await _guard_input(guard, question, guard_ctx)
     except BaseException:
-        gate.cancel()
+        if router is not None:
+            router.cancel()
+        if gate is not None:
+            gate.cancel()
         raise
+    decision = await router if router is not None else route_fallback(question)
     if v_in is not None and v_in.blocked:
-        # Settle the probe before answering, so its step is complete in the
-        # trace and its spend is on the meter. Its verdict no longer matters.
-        try:
-            await gate
-        except Exception as exc:
-            log.debug("probe_failed_after_block", error=str(exc))
-        return v_in, False
-    return v_in, await gate
+        await _settle(gate)
+        return v_in, decision, False, None
+    if decision.route == CHAT:
+        # Small talk needs no evidence: nothing in the documents answers "hi".
+        return v_in, decision, False, gate
+    if gate is None:
+        # A follow-up: probed only now, with the router's standalone rewrite.
+        passed = await _gate(service, decision.standalone or question, container, tenant,
+                             meter, shelf, external, overview=lambda: _ready(decision.overview))
+    else:
+        passed = await gate
+    if decision.route == OUT_OF_SCOPE and passed:
+        # Judged unrelated from the profile, matched by the documents: they win.
+        log.info("route_overruled_by_evidence", standalone=decision.standalone[:120])
+        decision = _with(decision, route=DOCUMENTS, reply="", decided_by="evidence")
+    return v_in, decision, passed, None
+
+
+async def _ready(value):
+    return value
 
 
 def _bill_step(meter, **meta) -> None:
@@ -661,7 +832,9 @@ class Answered:
     tool_calls: list
     safety: SafetyInfo | None = None
     cited: frozenset[str] = frozenset()
-    # ok | flagged | refused | off_topic | blocked | redacted
+    # ok | flagged | refused | off_topic | blocked | redacted, and
+    # chat | declined (the router's own reply) | repaired (corrected to fit
+    # the evidence after a groundedness block)
     outcome: str = "ok"
     # The graph facts and community summaries behind `knowledge-graph` style
     # citations ({"source", "text"}): what such a citation points at, for a
@@ -673,6 +846,117 @@ class Answered:
             Source.from_chunk(c, cited=source_key(c.source) in self.cited).model_dump()
             for c in self.sources
         ]
+
+
+# What the output guard may say about the router's own reply that does not
+# apply to it: a decline of an unrelated request is off-topic by definition,
+# and a reply that states no facts has nothing to be grounded in.
+_NOT_ABOUT_A_REPLY = ("off_topic", "ungrounded")
+
+
+async def _router_reply(
+    request, container: Container, user: AuthUser, guard, question: str,
+    decision: RouteDecision, guard_ctx: GuardContext, meter, meta: dict,
+    pending=None,
+) -> Answered:
+    """Ship the router's own reply: small talk, or a kind decline.
+
+    It goes through the output guard like any answer, for personal data,
+    secrets, harm and leaks, and it is billed like any request: the router's
+    call is on the meter. A speculative probe the reply needed no answer from
+    (`pending`) is settled while the guard rules, not before, so "hi" does not
+    wait for a search; its spend still lands on this request's bill.
+    """
+    answer = decision.reply
+    outcome = "chat" if decision.route == "chat" else "declined"
+    safety = None
+    v_out, _ = await asyncio.gather(
+        _guard_output(guard, question, answer, [], (), guard_ctx.corpus),
+        _settle(pending),
+    )
+    if v_out is not None:
+        if v_out.blocked and not v_out.blocked_only_for(*_NOT_ABOUT_A_REPLY):
+            answer, outcome = (v_out.refusal_message or _REFUSAL), "blocked"
+            safety = _safety_info(v_out, "output")
+        elif v_out.blocked:
+            answer = mask_in_flight(answer)  # a block carries no redacted text
+        elif v_out.modified and v_out.sanitized_output is not None:
+            answer, outcome = v_out.sanitized_output, "redacted"
+            safety = _safety_info(v_out, "output")
+    _bill_step(meter, route=decision.route)
+    await _book(request, container, user, meter, {**meta, "route": decision.route})
+    return Answered(answer, [], [], safety, outcome=outcome)
+
+
+async def _answer_ungrounded(
+    container: Container, guard, question: str, answer: str, sources, result,
+    citations: CitationReport, verdict, guard_ctx: GuardContext, model, meter,
+):
+    """An answer the guard blocked for groundedness alone.
+
+    `safety.ungrounded: repair` corrects it against the evidence and screens
+    the correction again; `flag` (or a repair that could not be made) keeps
+    the original, marked for the reader to check. Either way the text that
+    ships has been through the guard's redaction: a blocked verdict carries no
+    sanitized text, so the original is screened once more without evidence
+    before it is kept.
+
+    Returns (answer, sources, citations or None, outcome, SafetyInfo).
+    """
+    cfg = container.settings.safety
+    reasons = list(verdict.reasons)
+    if cfg.ungrounded == "repair":
+        docs = _context_docs(
+            result.sources, result.graph_context, citations.cited,
+            per_doc=_REPAIR_DOC_CHARS, total=_REPAIR_TOTAL_CHARS, max_docs=_MAX_REPAIR_DOCS,
+        )
+        with step(
+            trace_steps.ANSWER_REPAIR,
+            answer=answer,
+            unsupported=list(verdict.unsupported_claims)[:8],
+            docs=len(docs),
+        ) as s:
+            fixed = await repair_ungrounded(
+                model or container.llm, question, answer, docs, verdict.unsupported_claims,
+                config={"callbacks": [meter]},
+            )
+            s.output(answer=fixed, repaired=fixed is not None)
+        if fixed is not None:
+            available = available_sources(result.sources, result.source_labels)
+            report = verify_citations(fixed, available)
+            if report.fabricated:
+                fixed = strip_fabricated(fixed, report.fabricated)
+                report = verify_citations(fixed, available)
+            fixed_sources = [] if report.refusal else order_by_citation(result.sources, report)
+            # The correction is new text: screened like any answer before it is kept.
+            again = await _guard_output(
+                guard, question, fixed, fixed_sources, result.graph_context,
+                guard_ctx.corpus, cited=report.cited, cfg=cfg,
+            )
+            if again is None or not again.blocked:
+                text = fixed
+                if again is not None and again.modified and again.sanitized_output is not None:
+                    text = again.sanitized_output
+                outcome = "refused" if report.refusal else "repaired"
+                info: SafetyInfo | None = SafetyInfo(
+                    action="repaired", stage="output", reasons=reasons
+                )
+                return text, fixed_sources, report, outcome, info
+            if not again.blocked_only_for("ungrounded"):
+                info = _safety_info(again, "output")
+                return (again.refusal_message or _REFUSAL), [], None, "blocked", info
+            # Still judged unsupported after the correction: keep it, marked.
+            answer, sources, citations, reasons = fixed, fixed_sources, report, list(again.reasons)
+    # Keep the answer, marked. Screened once more without evidence, so its PII
+    # and secrets are redacted and harm is still judged.
+    plain = await _guard_output(guard, question, answer, [], (), guard_ctx.corpus)
+    if plain is not None and plain.blocked:
+        info = _safety_info(plain, "output")
+        return (plain.refusal_message or _REFUSAL), [], None, "blocked", info
+    if plain is not None and plain.modified and plain.sanitized_output is not None:
+        answer = plain.sanitized_output
+    info = SafetyInfo(action="flag", stage="output", reasons=reasons)
+    return answer, sources, citations, "flagged", info
 
 
 async def run_question(
@@ -721,7 +1005,7 @@ async def run_question(
     # honest "not in the KB" instead of a general-knowledge answer.
     # min_relevance = 0 disables the gate; safety.enabled = false the guard.
     guard_ctx = guard_ctx or GuardContext()
-    v_in, passed = await _screen(
+    v_in, decision, passed, pending = await _screen(
         guard, question, guard_ctx, service, container, user.tenant_id, meter,
         shelf, external,
     )
@@ -732,6 +1016,15 @@ async def run_question(
         return Answered(
             v_in.refusal_message or _REFUSAL, [], [],
             safety=_safety_info(v_in, "input"), outcome="blocked",
+        )
+
+    if decision.answered_here:
+        # Small talk, or a polite decline of something unrelated to the
+        # documents: the router's reply is the answer, and nothing was
+        # retrieved for it.
+        return await _router_reply(
+            request, container, user, guard, question, decision, guard_ctx, meter, meta,
+            pending=pending,
         )
 
     if not passed:
@@ -775,6 +1068,7 @@ async def run_question(
 
     # Citation review (deterministic, no tokens): drops the sources behind a
     # refusal and sorts the ones the answer cited to the front.
+    citations: CitationReport | None
     sources, citations = _review_citations(answer, result)
     outcome = "refused" if citations.refusal else "ok"
 
@@ -783,8 +1077,29 @@ async def run_question(
     # can show why.
     safety = None
     v_out = await _guard_output(
-        guard, question, answer, sources, result.graph_context, guard_ctx.corpus
+        guard, question, answer, sources, result.graph_context, guard_ctx.corpus,
+        cited=citations.cited, cfg=container.settings.safety,
     )
+    if (
+        v_out is not None
+        and v_out.blocked_only_for("ungrounded")
+        and container.settings.safety.ungrounded != "block"
+    ):
+        # Unsupported, not unsafe: correct it (or keep it, marked) rather than
+        # withhold an answer that is usually mostly right. See
+        # `agent/review/repair.py`. The correction is billed like the answer.
+        spent_in, spent_out = meter.totals
+        answer, sources, citations, outcome, safety = await _answer_ungrounded(
+            container, guard, question, answer, sources, result, citations, v_out,
+            guard_ctx, model, meter,
+        )
+        if own_key is None:
+            now_in, now_out = meter.totals
+            billable_in += max(0, now_in - spent_in)
+            billable += max(0, now_out - spent_out)
+        if outcome == "blocked":
+            tool_calls = []
+        v_out = None
     if v_out is not None:
         if v_out.blocked:
             answer, sources, tool_calls = (v_out.refusal_message or _REFUSAL), [], []
@@ -916,9 +1231,9 @@ async def compare(
     # Screen the composed question: subjects AND aspects are user-supplied,
     # and either one can carry an injection. The gate runs alongside.
     external = await outside_tools(container, db, user, shelf)
-    v_in, passed = await _screen(
+    v_in, _decision, passed, _pending = await _screen(
         guard, question, guard_ctx, service, container, user.tenant_id, meter,
-        shelf.slug, external,
+        shelf.slug, external, use_router=False,
     )
     if v_in is not None and v_in.blocked:
         _bill_step(meter, refused="blocked", endpoint="compare")
@@ -955,6 +1270,7 @@ async def compare(
         billable_in, billable = meter.own_totals
     drafted = answer
 
+    citations: CitationReport | None
     sources, citations = _review_citations(answer, result)
 
     safety = None

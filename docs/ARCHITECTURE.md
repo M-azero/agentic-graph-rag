@@ -70,6 +70,38 @@ answers out of another's.
 
 ## Answering a question
 
+Before anything is retrieved, three checks run side by side on the message:
+the input guard (is it an attack?), the **router** (what kind of message is
+it?), and the relevance gate's probe (do the documents cover it?).
+
+The router (`agent/router.py`) is one small call on the deployment's model. It
+reads the message, the last few turns and a profile of the shelf, and decides:
+
+| Route | What happens |
+| --- | --- |
+| `chat`: greetings, thanks, questions about the assistant | The router's own short reply is the answer. Nothing is retrieved. |
+| `out_of_scope`: poems, code, live news, anything plainly unrelated | A polite decline that suggests what to ask instead, but only if the probe finds nothing either. If the documents match, it is a document question. |
+| `documents`: anything the documents might answer, including follow-ups and questions about the files as a whole | On to the gate and the agent. |
+
+This split is what lets the assistant hold a normal conversation without
+becoming an open chatbot. Before it, every message went through the gate, so
+"hi" was refused as not covered by the knowledge base. A follow-up such as "and
+the second one?" was probed as typed, matched nothing, and was refused. The
+router rewrites a follow-up into a standalone question, and the gate probes with
+that.
+
+The router reads only a short profile of the shelf, so it cannot know
+everything the documents contain. Run over the eval suite with its first prompt,
+it called 11 of 45 document questions unrelated: "When is Lab 4 due?" was asked
+of a course whose profile never mentions labs. So "unrelated" is only a
+suggestion. A request is declined only when the probe also finds nothing, and
+then it gets the router's friendlier reply instead of the gate's refusal. Small
+talk needs no such check, because nothing in the documents answers "hi". When it
+is unsure, the router chooses `documents`. If it fails or is switched off
+(`router.enabled`), every message is a document question, exactly as before.
+
+Then, for a document question:
+
 1. The agent receives the question plus a style instruction.
 2. It picks tools. `hybrid_search` is the default; `graph_neighbors` /
    `expand_subgraph` follow relationships; `compare` gathers evidence about
@@ -99,6 +131,35 @@ always wins over what was streamed. A blocked draft is retracted on screen and a
 redacted one is rewritten; the transcript stores only the final text. Because a
 reader may glimpse a draft the guard later withdraws, anything shaped like an
 e-mail address or a credential is masked before it leaves the process.
+
+**An unsupported answer is corrected, not withheld.** The output guard's
+groundedness judge can block an answer whose statements the evidence does not
+support. Harmful content and a leaked system prompt are always withheld. A
+block for groundedness alone is handled by `safety.ungrounded`:
+
+- `repair` (the default): one pass of the answering model gets the evidence,
+  the answer and the judge's list of unsupported statements, and removes or
+  corrects those statements (`agent/review/repair.py`). The guard then screens
+  the corrected answer again.
+- `flag`: the answer is kept and marked for the reader to check.
+- `block`: the answer is withheld.
+
+The judge is sent the evidence the answer cites first. It is cut to the judge's
+own reading limits (`safety.judge_doc_chars`, `judge_total_chars`, which must
+match the guard policy), so nothing is truncated without notice on the guard's
+side.
+
+Groundedness can only be judged against evidence. With none to send (the
+router's own replies, or an answer for which nothing was retrieved), a block
+that rests on groundedness alone becomes a flag. The guard's judge had scored
+the router's polite decline of "Who won the 2022 World Cup?" as 1.00
+ungrounded, though its prompt says to score 0 without documents, and the reader
+got "Sorry, I can't help with that request." The bundled guard now drops that
+score itself (`integrations/guardrails/guardrails/pipeline.py`), and the app
+checks again in case it runs against an older guard. The router's replies also
+pass when the only other objection is "off topic", since declining an
+unrelated request is off-topic by definition. Harm, a leaked prompt and
+personal data still block them.
 
 ## Observing a run — the pipeline inspector
 

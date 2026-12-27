@@ -35,6 +35,8 @@ const at = (col: number, row: number): Point => ({
 const LAYOUT: Record<string, Point> = {
   // -- query: the spine, left to right --------------------------------------
   "guard.input": at(0, 1),
+  // runs beside the input guard; small talk goes from here to the output guard
+  route: at(0, 2),
   "gate.probe": at(1, 1),
   "agent.run": at(2, 1),
   "tool.call": at(3, 1),
@@ -47,6 +49,7 @@ const LAYOUT: Record<string, Point> = {
   // ...and back to the agent, which is why these two sit below the spine
   "check.citations": at(3, 3),
   "guard.output": at(4, 3),
+  "answer.repair": at(4, 4), // only when the guard found unsupported statements
   billing: at(5, 3),
 
   // -- review: the loop ------------------------------------------------------
@@ -172,6 +175,7 @@ export function headline(name: string, run: NodeRun): string {
   const score = num("top_score");
 
   if (name === "gate.probe" && score !== null) return `top ${score.toFixed(2)}`;
+  if (name === "route" && typeof out.route === "string") return out.route.replace(/_/g, " ");
   if (name === "retrieval.fuse" && candidates !== null) return `${candidates} fused`;
   if (name === "retrieval.rerank" && results !== null) return `top ${results}`;
   if (name.startsWith("retrieval.") && results !== null) return `${results} hits`;

@@ -33,6 +33,7 @@ interface Spec {
 
 const SPECS: Spec[] = [
   { id: "screen", label: "Screen", about: "Input guard: checks the question before anything is spent.", channel: "star", nodes: ["guard.input"] },
+  { id: "route", label: "Route", about: "Small talk is answered here and unrelated requests declined; questions for your documents go on.", channel: "star", nodes: ["route"] },
   { id: "gate", label: "Relevance", about: "Is this covered by your documents at all? One probe search decides.", channel: "star", nodes: ["gate.probe"] },
   { id: "agent", label: "Agent", about: "Reads the question and chooses which searches to run.", channel: "star", nodes: ["agent.run", "review.research", "tool.call"] },
   { id: "vector", label: "Meaning", about: "Vector search: passages close in meaning.", channel: "oiii", nodes: ["retrieval.vector"] },
@@ -42,7 +43,7 @@ const SPECS: Spec[] = [
   { id: "rerank", label: "Rerank", about: "Candidates ordered by how well they actually answer the question.", channel: "star", nodes: ["retrieval.rerank"] },
   { id: "review", label: "Review", about: "A critic checks the draft; it can widen the search or revise.", channel: "star", nodes: ["review.check", "review.widen", "review.revise", "review.finalize"] },
   { id: "cite", label: "Cite", about: "Checks every citation against what was actually retrieved.", channel: "star", nodes: ["check.citations"] },
-  { id: "guard", label: "Guard", about: "Output guard: personal data, groundedness, leaks. Can withhold or rewrite.", channel: "star", nodes: ["guard.output"] },
+  { id: "guard", label: "Guard", about: "Output guard: personal data, groundedness, leaks. Corrects unsupported statements; withholds harm.", channel: "star", nodes: ["guard.output", "answer.repair"] },
 ];
 
 const RANK: Record<NodeState, number> = { error: 4, running: 3, ok: 2, skipped: 1, idle: 0 };

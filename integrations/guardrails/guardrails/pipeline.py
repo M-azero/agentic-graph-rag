@@ -285,6 +285,13 @@ class GuardPipeline:
             score=judge_scores.get("ungrounded") if has_docs else None,
             unsupported_claims=unsupported if has_docs else [],
         )
+        if not has_docs:
+            # Nothing to be grounded in, so nothing to rule on. The prompt tells
+            # the judge to score 0 here, and the result above already ignores
+            # it, but the decision read every score: a judge that answered 1.00
+            # anyway blocked an app's polite decline of "Who won the 2022 World
+            # Cup?" as ungrounded.
+            judge_scores.pop("ungrounded", None)
         base = self._decide_input(
             policy, req.policy_id, rid, t0, checks,
             rule_scores, rule_evidence, judge_scores, judge_info, judge_failed,
