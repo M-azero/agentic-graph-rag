@@ -200,7 +200,9 @@ your password manager.
 - **Code security**: turn on secret scanning with push protection, Dependabot
   alerts and Dependabot security updates. They are free on public
   repositories. Security updates cover the Python dependencies, which
-  `.github/dependabot.yml` leaves out on purpose (it explains why).
+  `.github/dependabot.yml` leaves out on purpose; its weekly updates also
+  skip major versions of the web apps' packages, which need code changes.
+  The file explains both.
 - **Branch protection**, if you merge through pull requests: a ruleset on
   `main` that requires the `ci-ok` status check.
 
