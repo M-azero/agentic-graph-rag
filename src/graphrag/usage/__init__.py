@@ -1,5 +1,7 @@
-from graphrag.usage.meter import TokenMeter, active_meter, meter_config, use_meter
+from graphrag.usage.meter import BYOK_TAG, TokenMeter, active_meter, meter_config, use_meter
 from graphrag.usage.recorder import (
+    BYOK_TOKENS_IN,
+    BYOK_TOKENS_OUT,
     INGEST_CHUNKS,
     MESSAGE,
     TOKENS_IN,
@@ -8,10 +10,14 @@ from graphrag.usage.recorder import (
     UsageRecorder,
     estimate_tokens,
     record_answer_tokens,
+    record_byok_tokens,
     record_usage,
 )
 
 __all__ = [
+    "BYOK_TAG",
+    "BYOK_TOKENS_IN",
+    "BYOK_TOKENS_OUT",
     "INGEST_CHUNKS",
     "MESSAGE",
     "TOKENS_IN",
@@ -23,6 +29,7 @@ __all__ = [
     "estimate_tokens",
     "meter_config",
     "record_answer_tokens",
+    "record_byok_tokens",
     "record_usage",
     "use_meter",
 ]

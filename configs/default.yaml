@@ -252,3 +252,29 @@ trace:
   max_steps: 200              # a longer run is truncated, with a marker
   max_preview_chars: 1200     # per-string cap on any value stored in a step
   ttl_seconds: 3600           # how long a finished trace is kept in Redis
+
+# --- Outside tools for the agent (MCP client) ------------------------------------
+# Remote MCP servers whose tools the agent may call: web search, a company
+# wiki, anything that speaks MCP over HTTP. Inert until servers are listed, and
+# even then off for every shelf until its owner turns it on (Account page,
+# "Outside tools"). Secrets go in .env and are named here as ${VAR}.
+# See docs/MCP.md#outside-tools-for-the-agent.
+mcp_client:
+  enabled: true
+  max_tools: 12               # across all servers; each schema rides on every turn
+  refresh_s: 3600             # how often tool lists are fetched again
+  servers: []
+  # servers:
+  #   - name: web               # tools become ext_web_<tool>; cited as EXT:web
+  #     url: https://mcp.exa.ai/mcp        # Exa's hosted web search; no key needed
+  #     description: Web search, for questions the documents don't cover
+  #     headers:
+  #       x-api-key: ${EXA_API_KEY:-}      # ${VAR:-} = optional: unset, not sent
+  #     tools: [web_search_exa, web_fetch_exa]   # allowlist; empty exposes every tool
+  #     timeout_s: 30
+  #     max_output_chars: 6000
+  #   - name: tavily            # another search service; needs its free key
+  #     url: https://mcp.tavily.com/mcp/
+  #     headers:
+  #       Authorization: Bearer ${TAVILY_API_KEY}  # ${VAR} = required: unset, server skipped
+  #     tools: [tavily_search, tavily_extract]

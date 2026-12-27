@@ -31,6 +31,7 @@ from graphrag.api.deps import (
 )
 from graphrag.api.schemas import (
     DeleteResponse,
+    DrivePickerConfig,
     FileList,
     IngestResponse,
     IngestStatus,
@@ -279,11 +280,27 @@ async def ingest_upload(
     db=Depends(get_db),
 ) -> IngestResponse:
     """Add a document to one shelf. `shelf_id` omitted means the default shelf."""
+    shelf = await shelf_for_request(db, user,shelf_id)
+    data = await file.read()
+    return await accept_bytes(
+        request, background, container, store, user, limits, db, shelf,
+        file.filename or "upload", data,
+    )
+
+
+async def accept_bytes(
+    request: Request, background: BackgroundTasks, container: Container, store: JobStore,
+    user: AuthUser, limits: Limits, db, shelf: ShelfRef, filename: str, data: bytes,
+) -> IngestResponse:
+    """Everything an upload does once its bytes are in hand: size cap, type
+    check, chunk budget, file slot, usage, enqueue.
+
+    Shared with the MCP `add_text` tool, so a document added by a connected
+    app meets exactly the quotas an upload does — a second copy of these
+    checks would be the cheap way past them the first time one drifted.
+    """
     api = container.settings.api
     user_key = user.tenant_id
-    shelf = await shelf_for_request(db, user,shelf_id)
-
-    data = await file.read()
     # The per-file cap is the smaller of the server ceiling and the user's own
     # allowance, so raising one user's quota can't exceed what the proxy passes
     # (MAX_UPLOAD_MB, enforced by Caddy before the request reaches here).
@@ -292,7 +309,7 @@ async def ingest_upload(
         raise HTTPException(status_code=413, detail=f"File exceeds {per_file_mb} MB limit")
 
     file_id = uuid.uuid4().hex[:8]
-    name = Path(file.filename or "upload").name
+    name = Path(filename or "upload").name
 
     _reject_unsupported(name)
 
@@ -397,6 +414,33 @@ async def list_files(
         for f in rows
     ]
     return FileList(files=files, used=int(total), limit=limits.max_files)
+
+
+@router.get("/ingest/drive-picker", response_model=DrivePickerConfig)
+async def drive_picker(
+    container: Container = Depends(get_container),
+    user: AuthUser = Depends(get_current_user),
+    limits: Limits = Depends(effective_limits),
+) -> DrivePickerConfig:
+    """What the browser needs to open Google's file picker; 404 if not set up.
+
+    The picked files never pass through here. The browser fetches them from
+    Drive with its own short-lived token, whose `drive.file` scope reaches only
+    the files the user picks, and uploads them like any other file: the same
+    quotas, type checks and shelves. Signed in only, because nothing else uses
+    it, though the values are public by design.
+    """
+    s = container.secrets
+    if not (s.drive_client_id and s.drive_api_key and s.drive_app_id):
+        raise HTTPException(
+            status_code=404, detail="Importing from Google Drive is not set up on this server."
+        )
+    return DrivePickerConfig(
+        client_id=s.drive_client_id.strip(),
+        api_key=s.drive_api_key.strip(),
+        app_id=s.drive_app_id.strip(),
+        max_file_mb=min(container.settings.api.max_upload_mb, limits.max_file_mb),
+    )
 
 
 @router.delete("/ingest/files/{file_id}", response_model=DeleteResponse)
@@ -560,37 +604,8 @@ async def ingest_path(
     """
     shelf = await shelf_for_request(db, user,shelf_id)
     if path.startswith(("http://", "https://")):
-        # The smaller of the server ceiling and the caller's own allowance,
-        # matching /ingest/upload — a URL must not be the cheap way past it.
-        per_file_mb = min(container.settings.api.max_upload_mb, limits.max_file_mb)
-        # Both checked before the fetch, for the same reason: neither a user
-        # who is out of chunk budget nor one who asked for a file type nothing
-        # can read should cause this server to make an outbound request on
-        # their behalf. A URL carrying no extension passes here and is checked
-        # below instead, once the content type has named it.
-        _reject_unsupported(Path(urllib.parse.urlparse(path).path).name, allow_missing=True)
-        budget = await _shelf_chunk_budget(db, user, limits, shelf)
-        dest, name = _fetch_url(path, per_file_mb * 1024 * 1024)
-        # Again on the name the fetch settled on, so `_URL_SUFFIX` cannot hand
-        # back a suffix no loader claims. We downloaded it, so cleaning it up
-        # is ours — same contract as the quota rejection below.
-        try:
-            _reject_unsupported(name)
-        except HTTPException:
-            dest.unlink(missing_ok=True)
-            raise
-
-        file_id = uuid.uuid4().hex[:8]
-        breach = await _reserve_file_slot(
-            db, user, limits, file_id, name, str(dest), dest.stat().st_size, shelf
-        )
-        if breach is not None:
-            dest.unlink(missing_ok=True)  # we downloaded it; don't leave it behind
-            raise reject_with(breach)
-        return await _enqueue(
-            request, background, container, store, str(dest), user.tenant_id,
-            max_chunks=budget, db=db, file_id=file_id,
-            account_id=user.user_id, shelf=shelf.slug, display_name=name,
+        return await accept_url(
+            request, background, container, store, user, limits, db, shelf, path
         )
 
     # Admin only, and checked before the path is even resolved so a non-admin
@@ -600,6 +615,48 @@ async def ingest_path(
     return await _enqueue(
         request, background, container, store, str(resolved), user.tenant_id,
         max_chunks=limits.max_chunks, shelf=shelf.slug,
+    )
+
+
+async def accept_url(
+    request: Request, background: BackgroundTasks, container: Container, store: JobStore,
+    user: AuthUser, limits: Limits, db, shelf: ShelfRef, path: str,
+) -> IngestResponse:
+    """Fetch an http(s) URL and ingest it like an upload. Shared with the MCP
+    `add_url` tool for the same reason as `accept_bytes`."""
+    # The smaller of the server ceiling and the caller's own allowance,
+    # matching /ingest/upload — a URL must not be the cheap way past it.
+    per_file_mb = min(container.settings.api.max_upload_mb, limits.max_file_mb)
+    # Both checked before the fetch, for the same reason: neither a user
+    # who is out of chunk budget nor one who asked for a file type nothing
+    # can read should cause this server to make an outbound request on
+    # their behalf. A URL carrying no extension passes here and is checked
+    # below instead, once the content type has named it.
+    _reject_unsupported(Path(urllib.parse.urlparse(path).path).name, allow_missing=True)
+    budget = await _shelf_chunk_budget(db, user, limits, shelf)
+    # Off the event loop: urllib blocks for the whole download, and the API
+    # runs a single worker.
+    dest, name = await asyncio.to_thread(_fetch_url, path, per_file_mb * 1024 * 1024)
+    # Again on the name the fetch settled on, so `_URL_SUFFIX` cannot hand
+    # back a suffix no loader claims. We downloaded it, so cleaning it up
+    # is ours — same contract as the quota rejection below.
+    try:
+        _reject_unsupported(name)
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
+
+    file_id = uuid.uuid4().hex[:8]
+    breach = await _reserve_file_slot(
+        db, user, limits, file_id, name, str(dest), dest.stat().st_size, shelf
+    )
+    if breach is not None:
+        dest.unlink(missing_ok=True)  # we downloaded it; don't leave it behind
+        raise reject_with(breach)
+    return await _enqueue(
+        request, background, container, store, str(dest), user.tenant_id,
+        max_chunks=budget, db=db, file_id=file_id,
+        account_id=user.user_id, shelf=shelf.slug, display_name=name,
     )
 
 

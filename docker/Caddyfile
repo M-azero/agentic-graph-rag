@@ -89,6 +89,20 @@
 		respond 404
 	}
 
+	# OAuth discovery for connected AI apps (claude.ai, ChatGPT, Claude Code).
+	# RFC 8414 and RFC 9728 fix these at the ROOT of the origin, so they cannot
+	# live under /api: an app given https://<site>/api/mcp looks for
+	# /.well-known/oauth-protected-resource/api/mcp, then for the issuer's
+	# /.well-known/oauth-authorization-server. Forwarded WITHOUT stripping —
+	# the API serves them at exactly these paths (graphrag/mcp/server.py).
+	# Nothing else under /.well-known is the API's, hence the narrow matcher.
+	@oauth_discovery path /.well-known/oauth-authorization-server* /.well-known/oauth-protected-resource*
+	handle @oauth_discovery {
+		reverse_proxy api:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
 	# API — strip the /api prefix and forward to the backend.
 	handle_path /api/* {
 		# Replaces the upload cap the frontend's nginx used to hold. Keep it

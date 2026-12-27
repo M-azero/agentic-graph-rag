@@ -30,6 +30,11 @@ log = get_logger(__name__)
 MESSAGE = "message"
 TOKENS_IN = "tokens_in"
 TOKENS_OUT = "tokens_out"
+# Tokens spent on a user's own provider key: recorded so they can see what
+# their account paid for, and deliberately NOT in `_BILLABLE` — charging them
+# against our quota as well would bill the same tokens twice.
+BYOK_TOKENS_IN = "byok_tokens_in"
+BYOK_TOKENS_OUT = "byok_tokens_out"
 UPLOAD = "upload"
 INGEST_CHUNKS = "ingest_chunks"
 
@@ -137,3 +142,25 @@ async def record_answer_tokens(
         await recorder.record(account_id, TOKENS_IN, input_tokens, meta or {})
     if tokens > 0:
         await recorder.record(account_id, TOKENS_OUT, tokens, meta or {})
+
+
+async def record_byok_tokens(
+    recorder: UsageRecorder | None,
+    *,
+    account_id: str | None,
+    tokens: int,
+    input_tokens: int = 0,
+    meta: dict | None = None,
+) -> None:
+    """Book what a run spent on the user's own key.
+
+    The durable record only: no Redis quota counter, no legacy tally. These
+    tokens cost the deployment nothing, so nothing that enforces a limit may
+    count them.
+    """
+    if recorder is None or not account_id:
+        return
+    if input_tokens > 0:
+        await recorder.record(account_id, BYOK_TOKENS_IN, input_tokens, meta or {})
+    if tokens > 0:
+        await recorder.record(account_id, BYOK_TOKENS_OUT, tokens, meta or {})

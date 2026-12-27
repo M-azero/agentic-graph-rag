@@ -23,9 +23,11 @@ class GraphAugmentedRetriever(Retriever):
         # configured depth stands.
         plan = active_plan()
         hops = plan.graph_hops if plan else self._hops
-        seeds = self._graph.fulltext_entities(
+        scored = self._graph.scored_entities(
             query, k=plan.entity_seeds if plan else _DEFAULT_SEEDS
         )
-        if not seeds:
+        if not scored:
             return []
-        return self._graph.expand_chunks(seeds, hops=hops, limit=k)
+        names = [name for name, _ in scored]
+        weights = [weight for _, weight in scored]
+        return self._graph.expand_chunks(names, hops=hops, limit=k, weights=weights)

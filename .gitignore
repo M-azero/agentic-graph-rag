@@ -15,6 +15,10 @@ dist/
 .env.profile
 .env.bak
 .env.*.local
+# An env file under any other name (`.env.production`, `.env.server`) is the
+# same file. The examples are the only ones that ship.
+.env.*
+!.env.example
 
 # Credentials and keys, by shape rather than by name. Nothing matching these has
 # ever been committed here — the point is that nothing ever is, including the
@@ -29,6 +33,42 @@ id_ed25519*
 *.kdbx
 secrets/
 .secrets/
+id_ecdsa*
+id_dsa*
+*.ppk
+*.jks
+*.keystore
+*.ovpn
+# Cloud and OAuth client files. A Google Drive or other OAuth integration
+# downloads one of these, and it is a live credential.
+credentials.json
+*credentials*.json
+service-account*.json
+client_secret*.json
+# Package-registry and machine logins carry tokens in plain text.
+.npmrc
+.pypirc
+.netrc
+
+# Backups, encrypted or not: each one is a copy of the database, and an
+# encrypted one is only as safe as a key that may one day leak.
+*.age
+*.gpg
+*.bak
+backups/
+# scripts/deploy.sh's state on the server: run logs, pre-migration database
+# dumps and the deploy history.
+.deploy/
+
+# Browser-automation output. Playwright snapshots and HTTP archives hold
+# whatever the page showed (account names, document titles, sometimes a token
+# in a URL), and the tools write them into the working folder.
+.playwright-mcp/
+*.har
+
+# Local overrides and assistant settings: ports, keys, paths on this machine.
+docker-compose.override.yml
+.claude/settings.local.json
 
 # Database dumps and embedded stores. A dump of this system's Postgres carries
 # every account row and password hash; a `.duckdb` file is one tenant's whole
@@ -74,6 +114,10 @@ TODO.md
 # Ignore ingested/uploaded content, but ship the sample corpus the README's
 # quickstart ingests — without it, `graphrag ingest data/sample.md` fails on a
 # fresh clone — and the golden eval set that scores against it.
+#
+# Your own eval documents go in data/eval-private/ and eval reports land in
+# data/eval-runs/: both stay ignored by `data/*`, because a report quotes the
+# passages it retrieved, which is to say the documents themselves.
 data/*
 !data/.gitkeep
 !data/sample.md

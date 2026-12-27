@@ -16,8 +16,40 @@ from graphrag.storage.graph.base import GraphStore
 
 # Full-text indexes are database-wide, so the corpus filter must run *after* the
 # index call — which means the index's own LIMIT must over-fetch, or another
-# tenant's matches consume the budget and this tenant sees nothing.
-_OVERFETCH = 4
+# tenant's matches consume the budget and this tenant sees nothing. A fixed
+# multiple is not enough: with 19 corpora on the dev stack, x4 left the graph
+# leg with no seeds at all for "What is the Pallet Pilot?", because other
+# shelves' copies of the same documents filled every slot. So the fetch grows
+# until this corpus has its k hits, Lucene runs out, or the cap is reached.
+_OVERFETCH = 8
+_FETCH_MIN = 64
+_FETCH_CAP = 8192
+
+# Lucene boosts for the entity index: names over descriptions. Measured on
+# the eval suite's graph leg (MRR): no boost 0.849, x2 0.853, x4 0.831. Too
+# strong and a generic name ("API") outranks the passage's own subject.
+_ENTITY_FIELDS = {"name": 2.0, "description": 1.0}
+
+# Per seed, the nearest entities a walk may reach before chunks are counted.
+_NEIGHBORHOOD = 200
+
+# Words that name nothing. The indexes keep stop words, so "what is the" in a
+# question matched every entity description containing "the" and crowded out
+# the one entity the question was about.
+_STOPWORDS = frozenset(
+    """
+    a about after again all also am an and any are as at be been before being
+    both but by can could did do does doing done during each either else ever
+    for from further had has have having he her here hers him his how i if in
+    into is it its itself just let me might more most much must my no nor not
+    now of off on once only or other our ours out over own per please same
+    shall she should so some such than that the their theirs them then there
+    these they this those through to too under until up upon us very was we
+    were what whatever when where whether which while who whom whose why will
+    with within without would yet you your yours tell explain describe give
+    show list
+    """.split()  # noqa: SIM905  (a word list reads better as words)
+)
 
 # Rows per write transaction. Ingest hands over a whole document's entities at
 # once; slicing keeps one huge document from building a single transaction big
@@ -244,6 +276,26 @@ class Neo4jGraphStore(GraphStore):
         # Reading order, so the caller can splice a window back together.
         return [found[k] for k in sorted(found, key=lambda k: order[k])]
 
+    def get_chunks(self, chunk_ids: list[str]) -> list[RetrievedChunk]:
+        ids = [i for i in dict.fromkeys(chunk_ids) if i][:50]
+        if not ids:
+            return []
+        found = {
+            r["id"]: RetrievedChunk(
+                chunk_id=r["id"], text=r["text"] or "", source=r["source"] or "",
+                score=0.0, retriever="lookup", metadata=_meta(r["metadata"]),
+            )
+            for r in self._run(
+                """
+                MATCH (c:Chunk {corpus: $corpus}) WHERE c.id IN $ids
+                RETURN c.id AS id, c.text AS text, c.source AS source,
+                       c.metadata AS metadata
+                """,
+                ids=ids,
+            )
+        }
+        return [found[i] for i in ids if i in found]
+
     def link_chunk_entities(self, chunk_id: str, entity_keys: list[str]) -> None:
         if not entity_keys:
             return
@@ -347,38 +399,54 @@ class Neo4jGraphStore(GraphStore):
             "connected": row["connected"],
         }
 
+    def _fulltext(
+        self, index: str, query: str, k: int, fields: dict[str, float] | None = None
+    ) -> list[tuple[dict, float]]:
+        """This corpus's top k hits from a database-wide fulltext index, as
+        (node properties, score), best first. See `_OVERFETCH`. `fields` boosts
+        a match in one indexed property over another."""
+        q = _lucene_query(query, fields)
+        fetch = max(k * _OVERFETCH, _FETCH_MIN)
+        while True:
+            rows = self._run(
+                """
+                CALL db.index.fulltext.queryNodes($index, $q, {limit: $fetch})
+                YIELD node, score
+                WITH count(*) AS seen,
+                     collect(CASE WHEN node.corpus = $corpus
+                                  THEN {props: properties(node), score: score} END) AS mine
+                RETURN seen, mine[0..$k] AS mine
+                """,
+                index=index,
+                q=q,
+                k=k,
+                fetch=fetch,
+            )
+            if not rows:
+                return []
+            seen, mine = rows[0]["seen"], rows[0]["mine"] or []
+            if len(mine) >= k or seen < fetch or fetch >= _FETCH_CAP:
+                return [(hit["props"], float(hit["score"])) for hit in mine]
+            fetch = min(fetch * 4, _FETCH_CAP)
+
     def fulltext_entities(self, query: str, k: int = 5) -> list[str]:
-        rows = self._run(
-            """
-            CALL db.index.fulltext.queryNodes('entity_fulltext', $q, {limit: $fetch})
-            YIELD node WHERE node.corpus = $corpus
-            RETURN node.name AS name LIMIT $k
-            """,
-            q=_escape(query),
-            k=k,
-            fetch=k * _OVERFETCH,
-        )
-        return [r["name"] for r in rows]
+        return [name for name, _ in self.scored_entities(query, k)]
+
+    def scored_entities(self, query: str, k: int = 5) -> list[tuple[str, float]]:
+        # A question names an entity: "Pallet Pilot" in its name says more than
+        # "product" somewhere in a description, which every product shares.
+        hits = self._fulltext("entity_fulltext", query, k, _ENTITY_FIELDS)
+        top = hits[0][1] if hits and hits[0][1] > 0 else 1.0
+        return [(props["name"], round(score / top, 4)) for props, score in hits]
 
     def fulltext_chunks(self, query: str, k: int = 8) -> list[RetrievedChunk]:
-        rows = self._run(
-            """
-            CALL db.index.fulltext.queryNodes('chunk_fulltext', $q, {limit: $fetch})
-            YIELD node, score WHERE node.corpus = $corpus
-            RETURN node.id AS id, node.text AS text, node.source AS source,
-                   node.metadata AS metadata, score
-            LIMIT $k
-            """,
-            q=_escape(query),
-            k=k,
-            fetch=k * _OVERFETCH,
-        )
         return [
             RetrievedChunk(
-                chunk_id=r["id"], text=r["text"], source=r["source"],
-                score=float(r["score"]), retriever="fulltext", metadata=_meta(r["metadata"]),
+                chunk_id=props["id"], text=props.get("text", ""),
+                source=props.get("source", ""), score=score,
+                retriever="fulltext", metadata=_meta(props.get("metadata")),
             )
-            for r in rows
+            for props, score in self._fulltext("chunk_fulltext", query, k)
         ]
 
     def chunks_for_entities(self, entity_names: list[str], limit: int = 12) -> list[RetrievedChunk]:
@@ -404,30 +472,53 @@ class Neo4jGraphStore(GraphStore):
         ]
 
     def expand_chunks(
-        self, entity_names: list[str], hops: int = 2, limit: int = 12
+        self, entity_names: list[str], hops: int = 2, limit: int = 12,
+        weights: list[float] | None = None,
     ) -> list[RetrievedChunk]:
-        """Chunks mentioning the seed entities *or their graph neighborhood*,
-        scored by how close (in hops) their entities sit to a seed. This is the
-        traversal that makes graph-augmented retrieval follow relationships
-        instead of just re-finding the seeds."""
+        """Chunks mentioning the seed entities *or their graph neighborhood*.
+        This is the traversal that makes graph-augmented retrieval follow
+        relationships instead of just re-finding the seeds.
+
+        A chunk earns, for each seed, credit for its closest mention of it:
+        the seed's weight, divided by one plus the hops between them. Then the
+        credits add up. The earlier score summed over every entity a chunk
+        mentioned, so the chunks that named the most neighbors won, whichever
+        seed they were near: on the eval suite the graph leg put the right
+        passage first for half the questions (MRR 0.67). Now covering more of
+        what the question names is what wins.
+
+        Walks go through entities only. Through chunks, every entity sharing a
+        passage with a seed sat two hops from it.
+        """
         hops = max(1, min(int(hops), 4))
-        keys = [n.strip().lower() for n in entity_names]
+        if weights is None or len(weights) != len(entity_names):
+            weights = [1.0] * len(entity_names)
+        seeds = [
+            {"key": n.strip().lower(), "w": float(w)}
+            for n, w in zip(entity_names, weights, strict=True)
+        ]
         rows = self._run(
             f"""
-            UNWIND $keys AS k
-            MATCH (s:Entity {{corpus: $corpus, key: k}})
-            MATCH path = (s)-[*0..{hops}]-(e:Entity)
-            WHERE all(n IN nodes(path) WHERE n.corpus = $corpus)
-            WITH e, min(length(path)) AS dist
-            LIMIT 500
+            UNWIND $seeds AS seed
+            MATCH (s:Entity {{corpus: $corpus, key: seed.key}})
+            CALL (s) {{
+                MATCH path = (s)-[*0..{hops}]-(e:Entity)
+                WHERE all(n IN nodes(path) WHERE n:Entity AND n.corpus = $corpus)
+                WITH e, min(length(path)) AS dist
+                ORDER BY dist
+                LIMIT $neighborhood
+                RETURN e, dist
+            }}
             MATCH (c:Chunk {{corpus: $corpus}})-[:MENTIONS]->(e)
-            WITH c, sum(1.0 / (1 + dist)) AS score
+            WITH c, seed.key AS seed_key, max(seed.w / (1.0 + dist)) AS credit
+            WITH c, sum(credit) AS score, count(seed_key) AS seeds_hit
             RETURN c.id AS id, c.text AS text, c.source AS source,
                    c.metadata AS metadata, score
-            ORDER BY score DESC LIMIT $limit
+            ORDER BY score DESC, seeds_hit DESC LIMIT $limit
             """,
-            keys=keys,
+            seeds=seeds,
             limit=limit,
+            neighborhood=_NEIGHBORHOOD,
         )
         return [
             RetrievedChunk(
@@ -622,6 +713,28 @@ class Neo4jGraphStore(GraphStore):
             """
         )
         return int(rows[0]["removed"]) if rows else 0
+
+
+def _lucene_query(query: str, fields: dict[str, float] | None = None) -> str:
+    """The words of a question that name something, escaped for Lucene.
+
+    Stop words go (see `_STOPWORDS`), as do possessive endings and one- and
+    two-letter tokens. A question made only of such words keeps its full text,
+    escaped, rather than searching for nothing. With `fields`, the words are
+    searched in each named property with its boost.
+    """
+    words = []
+    for raw in query.split():
+        word = raw.strip(".,;:!?()[]{}\"'`“”‘’").lower()
+        for tail in ("'s", "’s"):
+            if word.endswith(tail):
+                word = word[: -len(tail)]
+        if len(word) > 2 and word not in _STOPWORDS:
+            words.append(_escape(word))
+    terms = " ".join(words) if words else _escape(query)
+    if not fields:
+        return terms
+    return " ".join(f"{name}:({terms})^{boost:g}" for name, boost in fields.items())
 
 
 def _escape(query: str) -> str:

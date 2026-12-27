@@ -60,6 +60,12 @@ def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     ) and ip.is_global
 
 
+def is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether a resolved address is somewhere the server may connect on a
+    user's behalf. Shared with `core.safehttp`, which checks at connect time."""
+    return _is_public(ip)
+
+
 def resolved_addresses(host: str) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)

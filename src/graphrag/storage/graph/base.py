@@ -46,6 +46,16 @@ class GraphStore(abc.ABC):
         traversal, no embedding call and no rerank.
         """
 
+    def get_chunks(self, chunk_ids: list[str]) -> list[RetrievedChunk]:
+        """The chunks with these ids in this corpus, in the order asked for.
+
+        For reading a passage back by the id a search returned (the MCP
+        `fetch` tool). Scoped to the store's corpus like every other read, so
+        an id from someone else's documents finds nothing. Not abstract: a
+        store that cannot look chunks up by id simply finds none.
+        """
+        return []
+
     @abc.abstractmethod
     def link_chunk_entities(self, chunk_id: str, entity_keys: list[str]) -> None: ...
 
@@ -76,6 +86,11 @@ class GraphStore(abc.ABC):
     @abc.abstractmethod
     def fulltext_entities(self, query: str, k: int = 5) -> list[str]: ...
 
+    def scored_entities(self, query: str, k: int = 5) -> list[tuple[str, float]]:
+        """The entities a query names, with how strongly (best = 1.0), best
+        first. A store without match scores weighs every seed the same."""
+        return [(name, 1.0) for name in self.fulltext_entities(query, k)]
+
     @abc.abstractmethod
     def fulltext_chunks(self, query: str, k: int = 8) -> list[RetrievedChunk]: ...
 
@@ -86,10 +101,13 @@ class GraphStore(abc.ABC):
 
     @abc.abstractmethod
     def expand_chunks(
-        self, entity_names: list[str], hops: int = 2, limit: int = 12
+        self, entity_names: list[str], hops: int = 2, limit: int = 12,
+        weights: list[float] | None = None,
     ) -> list[RetrievedChunk]:
         """Chunks mentioning the seeds or their neighborhood, scored by graph
-        distance — the traversal behind graph-augmented retrieval."""
+        distance and by how strongly the query named each seed (`weights`,
+        aligned with `entity_names`; equal when None) — the traversal behind
+        graph-augmented retrieval."""
 
     # -- entity resolution ----------------------------------------------------
     @abc.abstractmethod

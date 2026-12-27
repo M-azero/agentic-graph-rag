@@ -81,8 +81,11 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation();
 
   if (loading) return <Loading />;
-  // Remember where they were headed so sign-in can return them there.
-  if (!me) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  // Remember where they were headed so sign-in can return them there — the
+  // query included: the consent page's `?request=` is the whole point of it.
+  if (!me) {
+    return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
+  }
   return <>{children}</>;
 }
 
@@ -100,6 +103,15 @@ export function RequireAuth({ children }: { children: ReactNode }) {
 export function safeNext(search: string): string | null {
   const next = new URLSearchParams(search).get("next");
   if (!next) return null;
-  if (!next.startsWith("/") || next.startsWith("//")) return null;
+  // Backslashes refused outright: browsers read `/\evil.com` as `//evil.com`,
+  // which is another host, and a prefix check alone lets it through.
+  if (!next.startsWith("/") || next.startsWith("//") || next.includes("\\")) return null;
+  // Then resolved the way the browser will, which also catches what URL
+  // parsing strips (a tab or newline inside `//`).
+  try {
+    if (new URL(next, window.location.origin).origin !== window.location.origin) return null;
+  } catch {
+    return null;
+  }
   return next;
 }

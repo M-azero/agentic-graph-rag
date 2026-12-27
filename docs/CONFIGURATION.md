@@ -303,6 +303,28 @@ and excerpts of their documents, so `/trace/*` requires a caller and a foreign
 trace 404s. A traced run enforces the same message limits and records the same
 tokens as `/query` — it is a real request, billed normally.
 
+## Outside tools for the agent (`mcp_client`)
+
+Remote MCP servers whose tools the agent may call, such as a web search. Inert
+until `servers` lists one, and even then off for every shelf until its owner
+turns it on. See [`MCP.md`](MCP.md#outside-tools-for-the-agent) for what
+changes on a shelf that does, and how the calls are fenced.
+
+| Key                                | Default | What it does |
+|------------------------------------|---------|--------------|
+| `mcp_client.enabled`               | `true`  | Off ignores `servers` entirely |
+| `mcp_client.servers`               | `[]`    | The servers; keys below |
+| `mcp_client.max_tools`             | `12`    | Across all servers. Every tool's schema is sent on every agent turn |
+| `mcp_client.refresh_s`             | `3600`  | How often tool lists are fetched again (at least 60) |
+| `servers[].name`                   | —       | Short identifier (`[a-z][a-z0-9_]`, up to 24). Tools become `ext_<name>_<tool>`; results are cited as `EXT:<name>` |
+| `servers[].url`                    | —       | The server's streamable HTTP endpoint. `https` unless `allow_private` |
+| `servers[].description`            | `""`    | Shown to users beside the shelf switch, and to the model |
+| `servers[].headers`                | `{}`    | Sent on every request. Write secrets as `${VAR}`, read from the environment |
+| `servers[].tools`                  | `[]`    | Allowlist of the server's tool names; empty exposes all |
+| `servers[].allow_private`          | `false` | Allow private addresses and plain `http`, for a server on your own network |
+| `servers[].timeout_s`              | `30`    | Per call, connection included |
+| `servers[].max_output_chars`       | `6000`  | A longer result is cut there |
+
 ## Secrets (`.env`)
 
 Only set the keys for providers you actually enable:

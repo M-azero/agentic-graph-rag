@@ -38,8 +38,13 @@ def _problems(report: CitationReport, verdict: ReviewVerdict | None) -> str:
     if verdict is not None:
         if verdict.missing:
             lines.append(f"- Not covered by the draft: {verdict.missing}")
+        # The critic sees tags, not source text, so what it can report is a
+        # claim with no visible citation. Calling that "unsupported" made the
+        # reviser stamp "not supported by the collection" on claims whose tag
+        # sat at the end of their bullet: true, cited claims marked false,
+        # caught by the eval harness (docs/EVALUATION.md).
         for claim in verdict.unsupported:
-            lines.append(f"- Unsupported claim: {claim}")
+            lines.append(f"- No citation seen for: {claim}")
     return "\n".join(lines) or "- None recorded."
 
 

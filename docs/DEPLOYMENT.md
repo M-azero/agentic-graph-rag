@@ -159,6 +159,11 @@ make up                             # builds, starts, and applies migrations
 docker compose exec -T api python scripts/preflight.py
 ```
 
+After the first run, deploys can come from CI: each green push to `main`,
+approved in GitHub, runs `scripts/deploy.sh` on the server. It builds, runs
+preflight, backs up before migrating, and rolls back on a failed health check.
+Setup: [CI-CD.md](CI-CD.md).
+
 **Run `preflight.py` before opening the deployment to traffic.** It makes one
 real call per provider, because a revoked or billing-blocked key still
 constructs a perfectly good client — nothing looks wrong until a user's

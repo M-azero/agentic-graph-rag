@@ -77,6 +77,17 @@ export interface ShelfInfo {
   preset: string;
   is_default: boolean;
   files: number;
+  // May answers on this shelf also use the server's outside tools?
+  external_tools?: boolean;
+}
+
+// One outside service (web search, a wiki...) the operator offers. A shelf's
+// owner decides whether that shelf may use them.
+export interface OutsideToolServer {
+  name: string;
+  description: string;
+  status: string;
+  tools: string[];
 }
 
 export interface Me {
@@ -253,6 +264,124 @@ export const auth = {
   revokeKey: (id: number) => request<{ ok: boolean }>(`/auth/keys/${id}`, { method: "DELETE" }),
 };
 
+// -- your own model key -------------------------------------------------------
+
+export interface LLMProviderOption {
+  id: string;
+  label: string;
+  base_url: string;
+  example_model: string;
+  note: string;
+}
+
+/** A saved key as the server describes it. There is no field for the key
+ *  itself: once saved it never comes back, only its last four characters. */
+export interface LLMKeyInfo {
+  provider: string;
+  base_url: string;
+  model: string;
+  key_hint: string;
+  enabled: boolean;
+  last_used_at: string | null;
+  last_error: string | null;
+  updated_at: string | null;
+}
+
+export interface LLMKeyUsage {
+  today_input: number;
+  today_output: number;
+  month_input: number;
+  month_output: number;
+  month_questions: number;
+}
+
+export interface LLMKeyState {
+  available: boolean;
+  reason: string;
+  providers: LLMProviderOption[];
+  key: LLMKeyInfo | null;
+  usage: LLMKeyUsage;
+}
+
+export interface LLMKeyTest {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+}
+
+export interface LLMKeySave {
+  provider: string;
+  model: string;
+  base_url?: string | null;
+  api_key?: string | null;
+  enabled?: boolean;
+  test?: boolean;
+}
+
+function send(method: string, body?: unknown): RequestInit {
+  return body === undefined
+    ? { method }
+    : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+export const llmKey = {
+  get: () => request<LLMKeyState>("/auth/llm-key"),
+  save: (body: LLMKeySave) =>
+    request<{ key: LLMKeyInfo; test: LLMKeyTest | null }>("/auth/llm-key", send("PUT", body)),
+  test: () => request<LLMKeyTest>("/auth/llm-key/test", send("POST")),
+  toggle: (enabled: boolean) => request<LLMKeyInfo>("/auth/llm-key", send("PATCH", { enabled })),
+  remove: () => request<Ack>("/auth/llm-key", send("DELETE")),
+};
+
+// -- connected AI apps (MCP) ----------------------------------------------------
+
+/** What the consent page shows: who is asking, and where the answer goes. */
+export interface ConsentRequest {
+  client_name: string;
+  /** The host the browser returns to — the part a lookalike name cannot fake. */
+  redirect_host: string;
+  /** web: an https site. local: a program on this computer. app: a desktop
+   *  app's own link scheme. */
+  redirect_kind: "web" | "local" | "app";
+  wants_write: boolean;
+  account: string;
+}
+
+export interface AppConnection {
+  id: string;
+  name: string;
+  scopes: string[];
+  redirect_hosts: string[];
+  created_at: number | null;
+  last_used_at: number | null;
+}
+
+export interface ConnectionsState {
+  /** Null when the server has no public address configured: OAuth is off,
+   *  and apps can still connect with an API key. */
+  mcp_url: string | null;
+  oauth: boolean;
+  tools: string[];
+  /** Study prompts the user can pick by name in a connected app. */
+  prompts?: { name: string; title: string }[];
+  connections: AppConnection[];
+}
+
+const consentPath = (id: string) => `/oauth/requests/${encodeURIComponent(id)}`;
+
+export const connectedApps = {
+  list: () => request<ConnectionsState>("/oauth/connections"),
+  disconnect: (id: string) =>
+    request<{ ok: boolean }>(`/oauth/connections/${encodeURIComponent(id)}`, send("DELETE")),
+  consent: (id: string) => request<ConsentRequest>(consentPath(id)),
+  approve: (id: string, allowWrite: boolean) =>
+    request<{ redirect_to: string }>(
+      `${consentPath(id)}/approve`,
+      send("POST", { allow_write: allowWrite }),
+    ),
+  deny: (id: string) => request<{ redirect_to: string }>(`${consentPath(id)}/deny`, send("POST")),
+};
+
 // -- conversations ------------------------------------------------------------
 
 export const threads = {
@@ -273,10 +402,20 @@ export const threads = {
 // -- shelves ------------------------------------------------------------------
 
 export const shelves = {
-  list: () => request<{ shelves: ShelfInfo[]; max_shelves: number }>("/shelves"),
+  list: () =>
+    request<{
+      shelves: ShelfInfo[];
+      max_shelves: number;
+      outside_tools?: OutsideToolServer[];
+    }>("/shelves"),
   create: (name: string, preset: string) =>
     request<ShelfInfo>("/shelves", json({ name, preset })),
-  update: (id: string, patch: { name?: string; preset?: string }) =>
+  // `id` may be "default": the server makes the default shelf's row if the
+  // account has none yet.
+  update: (
+    id: string,
+    patch: { name?: string; preset?: string; external_tools?: boolean },
+  ) =>
     request<ShelfInfo>(`/shelves/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -327,6 +466,25 @@ export function uploadFile(
     signal?.addEventListener("abort", () => xhr.abort());
     xhr.send(form);
   });
+}
+
+/** What the browser needs to open Google's file picker. */
+export interface DrivePickerConfig {
+  client_id: string;
+  api_key: string;
+  app_id: string;
+  /** The largest file this account may upload, in MB. */
+  max_file_mb: number;
+}
+
+/** Null when this server has no Google project set up for Drive import. */
+export async function drivePickerConfig(): Promise<DrivePickerConfig | null> {
+  try {
+    return await request<DrivePickerConfig>("/ingest/drive-picker");
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 /** What `/ingest/{id}` and its event stream report about one job. */

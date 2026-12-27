@@ -38,7 +38,7 @@ Second: it is closed-domain. A relevance gate and a strict prompt mean it answer
 
 ## Capabilities and Constraints
 
-- Frontend: React 18 + Vite + TypeScript + Tailwind, in `frontend/`. App name, contact e-mail and source URL are build-time values (`__APP_NAME__`, `__CONTACT_EMAIL__`, `__SOURCE_URL__`); the live deployment is named Azeros.
+- Frontend: React 18 + Vite + TypeScript + Tailwind, in `frontend/`. App name, contact e-mail and source URL are build-time values (`__APP_NAME__`, `__CONTACT_EMAIL__`, `__SOURCE_URL__`), so a deployment's name never appears in this repository.
 - Answers stream token by token (`POST /query` with `stream: true`). The stream is provisional: the review loop may replace a draft with a revision, and the output guard may **retract** (block) or **rewrite** (redact) it. One `final` event carries the answer that stands; the UI must always reconcile to it and say why when it differs. Only the final text is stored.
 - Pipeline steps stream on chat and inspector runs (`step` events); ingest progress streams from `GET /ingest/{id}/events`.
 - Quotas: tokens per day (~10k per question), files, storage, threads. A 429 carries a structured limit detail to show.

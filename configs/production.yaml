@@ -213,8 +213,9 @@ agent:
     critic_free_tool_calls: 1
     critic_free_chars: 1200
     # One extra research pass when the critic can name what is missing. It
-    # tries the :NEXT chain around chunks already retrieved before paying for a
-    # fresh embedding + rerank, so the common case is one graph hop.
+    # opens with the passages around the chunks already retrieved (the :NEXT
+    # chain), so a cut-off answer is often mended with one graph hop and no
+    # fresh embedding + rerank; the model searches wider only if it must.
     #
     # NOTE: this roughly doubles the worst-case cost of a hard question. The
     # shipped ceiling was raised to match (migration 0003), but a deployment
@@ -315,3 +316,21 @@ auth:
     # Resend, sending from the verified domain (see docs/DEPLOYMENT.md). With
     # no provider key the codes are only logged, which no real signup can use.
     provider: resend
+
+# Outside tools the agent may use, on shelves whose owner turns them on
+# (Account page, "Outside tools"; every shelf starts with them off). One server:
+# Exa's hosted web search, which needs no key at its free limit. That limit is
+# shared by everyone on this server, so set EXA_API_KEY in .env to raise it; the
+# key goes only to Exa, and the header is left out entirely while it is unset.
+# Only search and fetch are allowed: with a key Exa also offers a paid research
+# agent (agent_run), which stays off.
+mcp_client:
+  servers:
+    - name: web
+      url: https://mcp.exa.ai/mcp
+      description: Web search, for questions the documents do not cover or need newer information on
+      headers:
+        x-api-key: ${EXA_API_KEY:-}
+      tools: [web_search_exa, web_fetch_exa]
+      timeout_s: 30
+      max_output_chars: 6000

@@ -276,5 +276,18 @@ class DuckDBVectorStore(VectorStore):
                 return 0
             return int(cur.execute("SELECT count(*) FROM chunks").fetchone()[0])
 
+    def count_source(self, source: str) -> int:
+        """Rows stored for one document: what re-ingesting it will free."""
+        conn, lock = self._conn()
+        with lock:
+            cur = conn.cursor()
+            if self._stored_dim(cur) is None:
+                return 0
+            return int(
+                cur.execute(
+                    "SELECT count(*) FROM chunks WHERE source = ?", [source]
+                ).fetchone()[0]
+            )
+
     def close(self) -> None:
         close_file(self.path)

@@ -187,6 +187,17 @@ class StoredFile(BaseModel):
     job_id: str | None = None
 
 
+class DrivePickerConfig(BaseModel):
+    """What the browser needs to open Google's file picker."""
+
+    client_id: str
+    api_key: str
+    app_id: str
+    # The largest file this account may upload, so the browser can skip a
+    # bigger one before downloading it from Drive.
+    max_file_mb: int
+
+
 class FileList(BaseModel):
     files: list[StoredFile] = []
     # `used` and `limit` are per account, not per shelf: the file quota is
@@ -210,11 +221,25 @@ class ShelfInfo(BaseModel):
     preset: str = "general"
     is_default: bool = False
     files: int = 0
+    # May answers on this shelf also draw on the operator's outside tools
+    # (graphrag/mcp/client.py)? Off until the owner switches it on.
+    external_tools: bool = False
+
+
+class OutsideToolServer(BaseModel):
+    """One outside service a shelf's switch would let it use."""
+
+    name: str
+    description: str = ""
+    status: str = ""
+    tools: list[str] = []
 
 
 class ShelfList(BaseModel):
     shelves: list[ShelfInfo] = []
     max_shelves: int = 0
+    # Empty when the deployment offers none; the switch is then not shown.
+    outside_tools: list[OutsideToolServer] = []
 
 
 class ShelfCreate(BaseModel):
@@ -223,12 +248,13 @@ class ShelfCreate(BaseModel):
 
 
 class ShelfUpdate(BaseModel):
-    """Name and preset only. A shelf's slug is its storage namespace and is
-    fixed at creation — changing it would leave every chunk, entity and summary
-    the shelf holds under a corpus nothing queries."""
+    """Name, preset and the outside-tools switch only. A shelf's slug is its
+    storage namespace and is fixed at creation — changing it would leave every
+    chunk, entity and summary the shelf holds under a corpus nothing queries."""
 
     name: str | None = Field(None, min_length=1, max_length=_MAX_SHELF_NAME_CHARS)
     preset: str | None = Field(None, max_length=_MAX_PRESET_ID_CHARS)
+    external_tools: bool | None = None
 
 
 class ShelfDeleted(BaseModel):
@@ -574,3 +600,72 @@ class Ready(BaseModel):
     # Accounts, limits, usage, chat history. Gates `ready` only when auth is on;
     # reported either way so a probe shows the state without acting on it.
     database: bool = False
+
+
+# -- your own model key --------------------------------------------------------
+
+
+class LLMProviderOption(BaseModel):
+    id: str
+    label: str
+    base_url: str = ""
+    example_model: str = ""
+    note: str = ""
+
+
+class LLMKeyInfo(BaseModel):
+    """A saved key, as the account page may show it. There is no field for the
+    key: it is never returned, only its last four characters."""
+
+    provider: str
+    base_url: str
+    model: str
+    key_hint: str
+    enabled: bool
+    last_used_at: str | None = None
+    last_error: str | None = None
+    updated_at: str | None = None
+
+
+class LLMKeyUsage(BaseModel):
+    today_input: int = 0
+    today_output: int = 0
+    month_input: int = 0
+    month_output: int = 0
+    month_questions: int = 0
+
+
+class LLMKeyState(BaseModel):
+    available: bool
+    reason: str = ""
+    providers: list[LLMProviderOption] = []
+    key: LLMKeyInfo | None = None
+    usage: LLMKeyUsage = LLMKeyUsage()
+
+
+class LLMKeySave(BaseModel):
+    provider: str = Field(max_length=32)
+    model: str = Field(max_length=200)
+    base_url: str | None = Field(default=None, max_length=300)
+    # Optional on an update that keeps the same provider and base URL; required
+    # otherwise (see `ByokService.candidate`).
+    api_key: str | None = Field(default=None, max_length=512)
+    enabled: bool = True
+    # Prove the key works before storing it. On by default: a key that fails
+    # here would fail every question instead.
+    test: bool = True
+
+
+class LLMKeyToggle(BaseModel):
+    enabled: bool
+
+
+class LLMKeyTestResult(BaseModel):
+    ok: bool
+    latency_ms: int = 0
+    message: str = ""
+
+
+class LLMKeySaved(BaseModel):
+    key: LLMKeyInfo
+    test: LLMKeyTestResult | None = None

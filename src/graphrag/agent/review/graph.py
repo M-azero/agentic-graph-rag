@@ -43,7 +43,7 @@ from graphrag.agent.review.state import (
     ReviewOutcome,
     ReviewState,
 )
-from graphrag.agent.tools import SourceSink
+from graphrag.agent.tools import SourceSink, format_passages
 from graphrag.core.logging import get_logger
 from graphrag.core.types import RetrievedChunk
 from graphrag.retrieval.plan import RetrievalPlan
@@ -112,8 +112,10 @@ class ReviewRunner:
         """Run the ReAct agent and collect its draft plus its evidence."""
         rounds = state.get("rounds", 0)
         escalating = rounds > 0
+        gained = list(state.get("window_gain") or []) if escalating else []
         traced = self._step(
-            trace_steps.REVIEW_RESEARCH, round=rounds + 1, escalating=escalating
+            trace_steps.REVIEW_RESEARCH, round=rounds + 1, escalating=escalating,
+            passages=len(gained),
         )
 
         question = state["question"]
@@ -123,8 +125,23 @@ class ReviewRunner:
             # answer, at full price.
             question = f"{question}\n\nFocus specifically on: {verdict.missing}"
 
+        prompt = question
+        if gained:
+            # The cheap repair `_widen` found: the passages on either side of
+            # the evidence already in hand. They go to the model up front, so a
+            # boundary that cut the answer in half is mended without another
+            # search, and into the sink first, so the answer may cite them.
+            # Fenced exactly as a tool result is, because they are document
+            # text like any other.
+            state["sink"].add(gained)
+            prompt = (
+                f"{question}\n\nPassages next to the evidence you already found. "
+                "Read them first, and search again only if they do not cover "
+                "what is missing:\n\n" + format_passages(gained)
+            )
+
         session = self._agents.session(
-            question,
+            prompt,
             style=state.get("style"),
             preset=state.get("preset"),
             thread_id=state["thread_id"],
@@ -140,10 +157,9 @@ class ReviewRunner:
         result = await session.arun()
 
         # The sink accumulates, so it — not this result — is the whole picture.
+        # The neighbouring passages are in it already (added above).
         sink = state["sink"]
-        merged = list(sink.chunks) + [
-            c for c in state.get("window_gain", []) if c not in sink.chunks
-        ]
+        merged = list(sink.chunks)
         traced(
             question=question,
             draft=result.answer,
@@ -189,7 +205,7 @@ class ReviewRunner:
             return out
 
         verdict = await run_critic(
-            self._llm, state["question"], draft, available, report,
+            state.get("review_model") or self._llm, state["question"], draft, available, report,
             config=state.get("llm_config"),
         )
         out["verdict"] = verdict
@@ -216,7 +232,15 @@ class ReviewRunner:
         """Cheap escalation first: walk the :NEXT chain from what we already
         have. A boundary that cut an answer in half costs one graph hop to
         repair, against a full retrieval pass with an embedding call and a
-        rerank."""
+        rerank.
+
+        The passages the walk finds open the second research pass (see
+        `_research`), so the model reads them before it decides whether to
+        search at all. The plan is widened too, for the searches it still makes
+        when they do not cover the gap. Before this, the walk's passages never
+        reached the model: they were appended to the sources after a second
+        pass that always searched, so the cheap repair could not repair
+        anything."""
         sources = state.get("sources", [])
         traced = self._step(trace_steps.REVIEW_WIDEN, known_sources=len(sources))
         ids = [c.chunk_id for c in sources[:8] if c.chunk_id]
@@ -243,7 +267,7 @@ class ReviewRunner:
         available = available_sources(state.get("sources", []), state.get("labels", []))
         traced = self._step(trace_steps.REVIEW_REVISE, draft=state.get("draft", ""))
         answer, outcome = await run_revise(
-            self._llm, state.get("draft", ""), available,
+            state.get("review_model") or self._llm, state.get("draft", ""), available,
             state["report"], state.get("verdict"),
             config=state.get("llm_config"),
         )
@@ -343,6 +367,7 @@ class ReviewRunner:
         model: Any = None,
         meter: Any = None,
         plan: RetrievalPlan | None = None,
+        review_model: Any = None,
     ) -> ReviewOutcome:
         """Answer one question with review. Async only — the API's checkpointer
         is the async saver, which refuses a sync invoke."""
@@ -353,6 +378,10 @@ class ReviewRunner:
             "thread_id": thread_id,
             "user_id": user_id,
             "model": model,
+            # The critic and reviser default to the deployment's model. A user
+            # on their own key passes it here too, so a reviewed answer does
+            # not quietly spend the budget they opted out of.
+            "review_model": review_model,
             "meter": meter,
             # One meter for the whole loop, so the critic's and reviser's tokens
             # land on the same bill as the answer they were spent reviewing.

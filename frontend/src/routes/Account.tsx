@@ -1,14 +1,33 @@
 import clsx from "clsx";
-import { Check, Copy, KeyRound, Monitor, Plus, Trash2, TriangleAlert } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  Check,
+  Copy,
+  Cpu,
+  Globe,
+  KeyRound,
+  Monitor,
+  Plug,
+  Plus,
+  Trash2,
+  TriangleAlert,
+  Unplug,
+} from "lucide-react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import {
   auth,
+  connectedApps,
+  llmKey,
+  shelves,
   trace,
   type ApiKeyInfo,
+  type ConnectionsState,
+  type LLMKeyState,
   type LimitsInfo,
+  type OutsideToolServer,
   type SessionInfo,
+  type ShelfInfo,
   type TraceRunSummary,
 } from "../api";
 import { KIND, RunsChart, formatWhen, kindOf } from "../components/RunsChart";
@@ -20,6 +39,7 @@ import {
   Meter,
   Panel,
   PanelTitle,
+  Select,
   Skeleton,
   Tag,
 } from "../components/ui";
@@ -139,6 +159,12 @@ export default function Account() {
             )}
           </Panel>
         </div>
+
+        <OwnModelPanel />
+
+        <ConnectedAppsPanel />
+
+        <OutsideToolsPanel />
 
         <Panel>
           <PanelTitle hint="How long each recent run took. Select one to open it in the inspector.">
@@ -334,6 +360,530 @@ function KeysPanel({
         </ul>
       )}
     </Panel>
+  );
+}
+
+/** Answer on your own provider account instead of this server's budget.
+ *
+ *  Self-loading rather than fed by the page: it is an independent feature, and
+ *  a server too old to have the endpoint should cost this panel, not the page. */
+function OwnModelPanel() {
+  const [state, setState] = useState<LLMKeyState | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [provider, setProvider] = useState("deepinfra");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function load() {
+    try {
+      const next = await llmKey.get();
+      setState(next);
+      if (next.key) {
+        setProvider(next.key.provider);
+        setModel(next.key.model);
+        setBaseUrl(next.key.provider === "custom" ? next.key.base_url : "");
+      }
+    } catch {
+      setMissing(true);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function run(name: string, fn: () => Promise<string | void>) {
+    setBusy(name);
+    setError("");
+    setNotice("");
+    try {
+      const message = await fn();
+      if (message) setNotice(message);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That didn't work.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function save(event: FormEvent) {
+    event.preventDefault();
+    void run("save", async () => {
+      const saved = await llmKey.save({
+        provider,
+        model,
+        base_url: provider === "custom" ? baseUrl : null,
+        api_key: apiKey || null,
+      });
+      setApiKey("");
+      setEditing(false);
+      return saved.test?.message ?? "Saved.";
+    });
+  }
+
+  if (missing) return null;
+
+  const chosen = state?.providers.find((p) => p.id === provider);
+  const saved = state?.key ?? null;
+  const showForm = !!state?.available && (editing || !saved);
+  const usage = state?.usage;
+
+  return (
+    <Panel>
+      <PanelTitle hint="Answer on your own provider account. Your questions stop drawing on this server's token budget; search, safety checks and reading documents still run here.">
+        Your model key
+      </PanelTitle>
+
+      {state === null ? (
+        <Skeleton className="h-16 w-full" />
+      ) : !state.available ? (
+        <p className="text-sm text-muted">{state.reason}</p>
+      ) : (
+        <div className="flex flex-col gap-4">
+          {saved && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Cpu className="h-4 w-4 shrink-0 text-muted" />
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-2 text-sm text-body">
+                  <span className="font-medium text-strong">{saved.model}</span>
+                  <span className="text-muted">
+                    on {state.providers.find((p) => p.id === saved.provider)?.label ?? saved.provider}
+                  </span>
+                  {saved.enabled ? <Tag tone="positive">in use</Tag> : <Tag>off</Tag>}
+                </p>
+                <p className="text-xs text-muted">
+                  Key ending {saved.key_hint},{" "}
+                  {saved.last_used_at ? `last used ${formatDate(saved.last_used_at)}` : "not used yet"}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={busy === "test"}
+                  onClick={() => run("test", async () => (await llmKey.test()).message)}
+                >
+                  Test
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={busy === "toggle"}
+                  onClick={() =>
+                    run("toggle", async () => {
+                      await llmKey.toggle(!saved.enabled);
+                      return saved.enabled
+                        ? "Questions now use this server's models."
+                        : "Questions now use your key.";
+                    })
+                  }
+                >
+                  {saved.enabled ? "Use server models" : "Use my key"}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setEditing((v) => !v)}>
+                  {editing ? "Cancel" : "Change"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={busy === "remove"}
+                  aria-label="Remove your model key"
+                  onClick={() => run("remove", async () => (await llmKey.remove()).message)}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {saved?.last_error && <Alert tone="caution">Last problem: {saved.last_error}</Alert>}
+
+          {saved && usage && (
+            <p className="text-sm text-muted">
+              This month on your key: {usage.month_questions.toLocaleString()} answer
+              {usage.month_questions === 1 ? "" : "s"}, {compact(usage.month_input)} tokens in and{" "}
+              {compact(usage.month_output)} out. Counts are estimated when your provider doesn't
+              report them; your provider's dashboard has the exact bill.
+            </p>
+          )}
+
+          {showForm && (
+            <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
+              <Field label="Provider" htmlFor="byok-provider" hint={chosen?.note || undefined}>
+                <Select id="byok-provider" value={provider} onChange={(e) => setProvider(e.target.value)}>
+                  {state.providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {provider === "custom" ? (
+                <Field
+                  label="Base URL"
+                  htmlFor="byok-url"
+                  hint="Must speak the OpenAI chat-completions API over https."
+                >
+                  <Input
+                    id="byok-url"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="https://api.example.com/v1"
+                    inputMode="url"
+                    required
+                  />
+                </Field>
+              ) : (
+                <Field label="Endpoint" htmlFor="byok-endpoint">
+                  <Input id="byok-endpoint" readOnly value={chosen?.base_url ?? ""} className="text-muted" />
+                </Field>
+              )}
+              <Field
+                label="Model"
+                htmlFor="byok-model"
+                hint="Exactly as your provider names it. It must support tool calling."
+              >
+                <Input
+                  id="byok-model"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder={chosen?.example_model || "model id"}
+                  maxLength={200}
+                  required
+                />
+              </Field>
+              <Field
+                label="API key"
+                htmlFor="byok-key"
+                hint={
+                  saved
+                    ? "Leave empty to keep your saved key. Changing provider or URL asks for it again."
+                    : "Stored encrypted. It is never shown again."
+                }
+              >
+                <Input
+                  id="byok-key"
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={512}
+                  required={!saved}
+                />
+              </Field>
+              <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+                <Button type="submit" variant="primary" loading={busy === "save"}>
+                  Save and test
+                </Button>
+                <p className="text-xs text-muted">
+                  A short test call runs first. A key that fails it isn't saved.
+                </p>
+              </div>
+            </form>
+          )}
+
+          {error && <Alert>{error}</Alert>}
+          {notice && <Alert tone="positive">{notice}</Alert>}
+
+          <p className="text-xs text-muted">
+            Claude, ChatGPT and Gemini subscriptions don't come with API keys. To use one of those
+            with your documents, connect it under Connect AI apps below.
+          </p>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** Your shelves as a tool in other AI apps, over MCP. An app signs in through
+ *  the consent page and is listed here until it is disconnected. */
+function ConnectedAppsPanel() {
+  const [state, setState] = useState<ConnectionsState | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+
+  async function load() {
+    try {
+      setState(await connectedApps.list());
+    } catch {
+      // MCP switched off on this server: the panel has nothing to offer.
+      setMissing(true);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  if (missing) return null;
+  if (!state) {
+    return (
+      <Panel>
+        <Skeleton className="h-28 w-full" />
+      </Panel>
+    );
+  }
+
+  // Without a configured public address the server cannot name itself, but
+  // this page knows where it is served from, and the API sits beside it.
+  const url = state.mcp_url ?? `${window.location.origin}/api/mcp`;
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setError("Couldn't copy. Select the address and copy it yourself.");
+    }
+  }
+
+  async function disconnect(id: string) {
+    setBusy(id);
+    setError("");
+    try {
+      await connectedApps.disconnect(id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That didn't work.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <Panel>
+      <PanelTitle hint="Use your shelves from Claude, ChatGPT, Gemini, Claude Code or any app that speaks MCP. Answers come from your shelves, and questions count toward your usage.">
+        Connect AI apps
+      </PanelTitle>
+
+      <div className="space-y-5">
+        <div>
+          <p className="mb-1.5 text-sm text-muted">Server address</p>
+          <div className="flex items-center gap-2">
+            <code className="min-w-0 flex-1 truncate rounded-md border border-line/15 bg-plate-2 px-3 py-2 text-sm text-strong">
+              {url}
+            </code>
+            <Button onClick={() => void copy()} className="shrink-0">
+              {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          </div>
+        </div>
+
+        {!state.oauth && (
+          <Alert tone="caution">
+            Signing in from Claude, ChatGPT or Gemini isn't set up on this server yet. Apps that
+            accept a header can still connect with one of your API keys.
+          </Alert>
+        )}
+
+        <ul className="space-y-2 text-sm">
+          {state.oauth && (
+            <>
+              <Step name="Claude">
+                On claude.ai or in the desktop app, open Customize, then Connectors. Choose Add,
+                then Add custom connector, and paste the address. If it asks how to sign in, choose
+                Automatic registration. On Team and Enterprise plans an owner adds it first, under
+                Organization settings.
+              </Step>
+              <Step name="ChatGPT">
+                Open Plugins, choose +, then Add custom MCP server. Paste the address and choose
+                OAuth. Business, Enterprise and Edu workspaces, on the web.
+              </Step>
+              <Step name="Gemini">
+                On gemini.google.com, open Settings, then Connected Apps, and choose Add a custom
+                app. Paste the address. Personal Google accounts in the US, with History on.
+              </Step>
+            </>
+          )}
+          <Step name="Claude Code">
+            <code className="break-words text-strong">claude mcp add --transport http rag {url}</code>
+            {state.oauth ? ", then run /mcp to sign in." : null}
+          </Step>
+          <Step name="Anything else">
+            Send an API key as <code className="text-strong">Authorization: Bearer grk_…</code>
+          </Step>
+        </ul>
+
+        {state.prompts && state.prompts.length > 0 && (
+          <div>
+            <p className="mb-1 text-sm font-medium text-strong">Study prompts</p>
+            <p className="mb-2 text-sm text-muted">
+              Ready-made requests that turn a shelf into study material. Pick one by name in the
+              connected app; in Claude Code they are slash commands, such as{" "}
+              <code className="text-strong">/mcp__rag__{state.prompts[0].name}</code>.
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {state.prompts.map((p) => (
+                <Tag key={p.name} tone="neutral">
+                  {p.title}
+                </Tag>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div>
+          <p className="mb-1 text-sm font-medium text-strong">Connected apps</p>
+          {state.connections.length === 0 ? (
+            <p className="text-sm text-muted">None yet. Apps you allow show up here.</p>
+          ) : (
+            <ul className="divide-y divide-line/10">
+              {state.connections.map((app) => {
+                const writes = app.scopes.includes("rag.write");
+                return (
+                  <li key={app.id} className="flex items-center gap-3 py-2.5">
+                    <Plug className="h-4 w-4 shrink-0 text-muted" />
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-2 text-sm text-body">
+                        <span className="truncate">{app.name || "Unnamed app"}</span>
+                        <Tag tone={writes ? "caution" : "neutral"}>
+                          {writes ? "Reads and adds" : "Reads only"}
+                        </Tag>
+                      </p>
+                      <p className="truncate text-xs text-muted">
+                        {app.redirect_hosts.join(", ") || "No return address"} ·{" "}
+                        {app.last_used_at ? `last used ${formatWhen(app.last_used_at)}` : "not used yet"}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={busy === app.id}
+                      onClick={() => void disconnect(app.id)}
+                      aria-label={`Disconnect ${app.name || "this app"}`}
+                    >
+                      <Unplug className="h-4 w-4" />
+                      Disconnect
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {error && <Alert>{error}</Alert>}
+      </div>
+    </Panel>
+  );
+}
+
+/** Which shelves may also use the server's outside tools (web search and the
+ * like). Not shown at all on a server that offers none, which is most. */
+function OutsideToolsPanel() {
+  const [list, setList] = useState<ShelfInfo[] | null>(null);
+  const [servers, setServers] = useState<OutsideToolServer[]>([]);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    shelves.list().then(
+      (data) => {
+        setList(data.shelves);
+        setServers(data.outside_tools ?? []);
+      },
+      () => setList([]),
+    );
+  }, []);
+
+  // No skeleton while loading: on most servers this panel never appears, and
+  // a placeholder that then vanishes reads as something broken.
+  if (list === null || servers.length === 0) return null;
+
+  async function toggle(shelf: ShelfInfo, on: boolean) {
+    // The default shelf may have no row yet; the server makes one.
+    const key = shelf.id ?? "default";
+    setBusy(key);
+    setError("");
+    try {
+      const updated = await shelves.update(key, { external_tools: on });
+      // Matched by slug, which is unique per account: the default shelf's id
+      // goes from null to real on its first change.
+      setList((rows) =>
+        rows ? rows.map((row) => (row.slug === shelf.slug ? { ...row, ...updated } : row)) : rows,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That didn't work.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <Panel>
+      <PanelTitle hint="Let a shelf look things up beyond your documents when they don't have the answer. Off until you turn it on, shelf by shelf.">
+        Outside tools
+      </PanelTitle>
+
+      <div className="space-y-5">
+        <ul className="space-y-2 text-sm">
+          {servers.map((server) => (
+            <li key={server.name} className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+              <span className="flex shrink-0 items-center gap-1.5 font-medium text-strong sm:w-28">
+                <Globe className="h-3.5 w-3.5 text-muted" />
+                {server.name}
+              </span>
+              <span className="flex min-w-0 flex-wrap items-center gap-2 text-muted">
+                {server.description || server.tools.join(", ") || "No description"}
+                {server.status !== "ok" && <Tag tone="caution">Unavailable right now</Tag>}
+              </span>
+            </li>
+          ))}
+        </ul>
+
+        <Alert tone="caution">
+          On a shelf with this on, your question, and any passages from its documents the
+          assistant decides to send, can go to these services. Answers name what came from
+          outside your documents.
+        </Alert>
+
+        <ul className="divide-y divide-line/10">
+          {list.map((shelf) => {
+            const key = shelf.id ?? "default";
+            const on = Boolean(shelf.external_tools);
+            return (
+              <li key={key} className="flex items-center gap-3 py-2.5">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0 accent-[rgb(var(--star))]"
+                    checked={on}
+                    disabled={busy === key}
+                    onChange={(e) => void toggle(shelf, e.target.checked)}
+                  />
+                  <span className="truncate text-sm text-body">{shelf.name}</span>
+                </label>
+                <Tag tone={on ? "caution" : "neutral"}>
+                  {on ? "Documents and outside tools" : "Documents only"}
+                </Tag>
+              </li>
+            );
+          })}
+        </ul>
+
+        {error && <Alert>{error}</Alert>}
+      </div>
+    </Panel>
+  );
+}
+
+function Step({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <li className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+      <span className="shrink-0 font-medium text-strong sm:w-28">{name}</span>
+      <span className="min-w-0 text-muted">{children}</span>
+    </li>
   );
 }
 

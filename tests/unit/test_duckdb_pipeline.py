@@ -155,6 +155,61 @@ def test_reingest_replaces_instead_of_duplicating(tmp_path):
     assert c.graph_store.deleted  # the pipeline asked for the old rows first
 
 
+class _DownEmbedder(_Embedder):
+    """A provider that is down, rate-limited or out of credit."""
+
+    def embed_documents(self, texts):
+        raise RuntimeError("provider unavailable")
+
+
+def test_a_failed_embedding_keeps_the_previous_version(tmp_path):
+    """The old order deleted the document, then called the embedding provider:
+    an outage in between lost the very document being updated."""
+    c = _Container(tmp_path / "vec")
+    path = _write(tmp_path, "notes.txt", "one\ntwo\nthree\n")
+    IngestPipeline(c).run(path)
+    deletes_before = len(c.graph_store.deleted)
+
+    path.write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    c.embedder = _DownEmbedder()
+    with pytest.raises(RuntimeError, match="provider unavailable"):
+        IngestPipeline(c).run(path)
+
+    assert c.vector_store.count() == 3
+    assert c.vector_store.count_source(str(path)) == 3
+    assert len(c.graph_store.deleted) == deletes_before  # nothing was deleted
+
+
+def test_a_reingest_over_the_limit_keeps_the_previous_version(tmp_path):
+    from graphrag.pipelines.ingest import LimitExceededError
+
+    c = _Container(tmp_path / "vec")
+    path = _write(tmp_path, "notes.txt", "one\ntwo\nthree\n")
+    IngestPipeline(c, max_chunks=4).run(path)
+
+    path.write_text("one\ntwo\nthree\nfour\nfive\nsix\n", encoding="utf-8")
+    with pytest.raises(LimitExceededError):
+        IngestPipeline(c, max_chunks=4).run(path)
+
+    assert c.vector_store.count() == 3  # refused, and the old version survived
+
+
+def test_a_reingest_is_measured_against_the_space_it_frees(tmp_path):
+    """At the limit, replacing a document with one of the same size fits: the
+    check counts the old version as already gone, without deleting it first."""
+    c = _Container(tmp_path / "vec")
+    path = _write(tmp_path, "notes.txt", "one\ntwo\nthree\n")
+    IngestPipeline(c, max_chunks=3).run(path)
+
+    path.write_text("uno\ndos\ntres\n", encoding="utf-8")
+    stats = IngestPipeline(c, max_chunks=3).run(path)
+
+    assert stats.chunks == 3
+    assert c.vector_store.count() == 3
+    texts = {h.text for h in c.vector_store.query(c.embedder.embed_query("dos"), k=3)}
+    assert texts == {"uno", "dos", "tres"}
+
+
 def test_each_tenant_gets_its_own_database_file(tmp_path):
     root = tmp_path / "vec"
     alice, bob = _Container(root, "alice"), _Container(root, "bob")

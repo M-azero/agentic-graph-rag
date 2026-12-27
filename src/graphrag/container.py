@@ -115,6 +115,7 @@ class Tenant:
             default_style=s.agent.default_style,
             default_preset=s.agent.default_preset,
             max_tool_iterations=s.agent.max_tool_iterations,
+            external=c.mcp_hub,
         )
         self._embed_dim = c.embedder.dim
         self._container = c
@@ -154,6 +155,11 @@ class Container:
         self.secrets = secrets
         configure_logging(settings.app.log_level)
         self._tenants: OrderedDict[str, Tenant] = OrderedDict()
+        # Outside MCP tools for the agent. No IO here: the catalog is fetched
+        # in the background once the API starts (see api/app.py).
+        from graphrag.mcp.client import McpClientHub
+
+        self.mcp_hub = McpClientHub(settings.mcp_client)
         self._ready_dbs: set[str] = set()
         self._chat_models: dict[tuple[str, str], object] = {}
         self._redis_client = None

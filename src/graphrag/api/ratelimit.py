@@ -146,3 +146,22 @@ def auth_throttle(name: str):
             )
 
     return dependency
+
+
+def hit_or_raise(request: Request, scope: str, limit: str, key: str, message: str) -> None:
+    """Count one attempt in a named bucket and raise the standard 429 when full.
+
+    The building block behind the throttles that are not per-IP: a user testing
+    their own model key (each test is an outbound call billed to them), an OAuth
+    client registering, a connector minting tokens. Same limiter, same storage
+    decision, same 429 shape as `auth_throttle` — only the identity differs.
+    """
+    limiter = getattr(request.app.state, "limiter", None)
+    if limiter is None or not limit:
+        return
+    item = parse(limit)
+    identifiers = (scope, key)
+    if not limiter.limiter.hit(item, *identifiers):
+        wait = _retry_after(limiter.limiter, item, *identifiers)
+        log.info("scoped_rate_limited", scope=scope, limit=limit, retry_after=wait)
+        raise too_many_requests(wait, message.format(wait=wait))

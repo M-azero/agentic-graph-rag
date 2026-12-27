@@ -307,6 +307,10 @@ async def _lifespan(app: FastAPI):
 
     app.state.limits = LimitService(app.state.db, container.redis)
     app.state.usage = UsageRecorder(app.state.db, app.state.limits)
+    app.state.byok = _build_byok(container, app.state.db)
+    if app.state.mcp is not None:
+        # Connected apps' credentials move from memory to Postgres.
+        app.state.mcp.attach_db(app.state.db)
 
     # Bootstrap the first admin from configuration: with no admin account and
     # no admin key, the admin surface is locked (fail-closed), and there would
@@ -353,9 +357,16 @@ async def _lifespan(app: FastAPI):
     else:
         log.info("ingest_inprocess", reason="worker disabled (GRAPHRAG_USE_WORKER=0)")
 
+    # Outside MCP tools for the agent: fetched in the background and kept
+    # fresh, so a slow third-party server never holds up startup.
+    container.mcp_hub.start()
+
     yield
 
+    await container.mcp_hub.aclose()
     await container.guardrails.aclose()
+    if app.state.byok is not None:
+        await app.state.byok.aclose()
     if app.state.arq is not None:
         await app.state.arq.close()
     if app.state.checkpoint_pool is not None:
@@ -366,6 +377,32 @@ async def _lifespan(app: FastAPI):
         from graphrag.storage.vector.duckdb_store import close_all
 
         close_all()
+
+
+def _build_byok(container: Container, factory):
+    """Users' own model keys. Off, loudly, when the encryption key is unusable:
+    an optional feature must not take the API down, and a malformed key must
+    not quietly become "no encryption"."""
+    from graphrag.byok import ByokService
+    from graphrag.core.secretbox import SecretBox, SecretBoxError
+
+    try:
+        box = SecretBox.from_setting(container.secrets.secrets_key)
+    except SecretBoxError as exc:
+        log.error("secrets_key_invalid", error=str(exc), note="own model keys are disabled")
+        box = None
+    if box is None and container.settings.byok.enabled:
+        log.info("byok_unavailable", reason="GRAPHRAG_SECRETS_KEY is not set")
+    return ByokService(factory, box, container.settings.byok)
+
+
+async def _on_byok_failure(request: Request, exc: Exception) -> JSONResponse:
+    """The user's own provider failed. 502, with the provider's reason in
+    words for the person whose account it is — not a bare 500."""
+    return JSONResponse(
+        status_code=502,
+        content={"detail": {"code": "byok_provider_error", "message": str(exc)}},
+    )
 
 
 def _use_worker() -> bool:
@@ -417,6 +454,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     app.state.accounts = None
     app.state.key_store = None
     app.state.usage = None
+    app.state.byok = _build_byok(container, None)
     app.state.db = None
     app.state.db_engine = None
     app.state.arq = None
@@ -459,6 +497,9 @@ def create_app(container: Container | None = None) -> FastAPI:
         storage_uri=storage_uri,
     )
     app.add_exception_handler(RateLimitExceeded, _on_rate_limited)
+    from graphrag.byok import ByokProviderError
+
+    app.add_exception_handler(ByokProviderError, _on_byok_failure)
     app.add_middleware(SlowAPIMiddleware)
     app.middleware("http")(_log_requests)
     app.middleware("http")(_csrf_guard)
@@ -484,6 +525,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     from graphrag.api.routers import (
         admin,
         auth,
+        byok,
         health,
         ingest,
         query,
@@ -496,6 +538,7 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(byok.router)
     app.include_router(admin.router)
     app.include_router(users.router)
     app.include_router(shelves.router)
@@ -504,4 +547,10 @@ def create_app(container: Container | None = None) -> FastAPI:
     app.include_router(query.router)
     app.include_router(search.router)
     app.include_router(trace.router)
+
+    app.state.mcp = None
+    if container.settings.mcp.enabled:
+        from graphrag.mcp.server import mount_mcp
+
+        mount_mcp(app)
     return app

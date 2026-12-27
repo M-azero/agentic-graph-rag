@@ -8,14 +8,14 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from prometheus_client import Counter
 from sqlalchemy import select
 from sse_starlette.sse import EventSourceResponse
 
-from graphrag.agent.prompts import CLOSED_DOMAIN_REFUSAL
+from graphrag.agent.prompts import CLOSED_DOMAIN_REFUSAL, leak_reference
 from graphrag.agent.review.citations import (
     CitationReport,
     available_sources,
@@ -23,6 +23,7 @@ from graphrag.agent.review.citations import (
     source_key,
     verify_citations,
 )
+from graphrag.agent.tools import allow_external_tools
 from graphrag.api.deps import AuthUser, get_container, get_db, get_query_service
 from graphrag.api.schemas import (
     CompareRequest,
@@ -33,8 +34,10 @@ from graphrag.api.schemas import (
     ToolCall,
 )
 from graphrag.api.streaming import LiveFinal, sse_live
+from graphrag.byok import ActiveKey, ByokProviderError, describe_failure
 from graphrag.container import Container
 from graphrag.core.logging import get_logger
+from graphrag.core.safehttp import BlockedAddressError
 from graphrag.db.engine import session_scope
 from graphrag.db.models import Message, Thread
 from graphrag.limits import enforce_message_limits
@@ -42,10 +45,16 @@ from graphrag.llm.registry import resolve_model
 from graphrag.pipelines import QueryService
 from graphrag.retrieval.overview import about_the_shelf
 from graphrag.retrieval.reranker import CALIBRATED
-from graphrag.shelves import shelf_by_id, shelf_for_request
+from graphrag.safety.corpus import shelf_profile
+from graphrag.shelves import shelf_by_id, shelf_for_request, shelf_uses_external_tools
 from graphrag.trace import Tracer, step
 from graphrag.trace import steps as trace_steps
-from graphrag.usage import TokenMeter, estimate_tokens, record_answer_tokens
+from graphrag.usage import (
+    TokenMeter,
+    estimate_tokens,
+    record_answer_tokens,
+    record_byok_tokens,
+)
 
 router = APIRouter(tags=["query"])
 log = get_logger(__name__)
@@ -227,11 +236,84 @@ def _pick_model(request: Request, container: Container, requested: str | None):
     )
 
 
-def _chat_model(request: Request, container: Container, requested: str | None):
-    """A provider client for a validated (provider, model), or None for the
-    default. A raw request string never reaches a provider client."""
+@dataclass(frozen=True)
+class ChosenModel:
+    """The model one question runs on, and who pays for it."""
+
+    model: object = None  # None = the deployment's default model
+    name: str = ""
+    own_key: ActiveKey | None = None
+
+
+async def choose_model(
+    request: Request, container: Container, user: AuthUser, requested: str | None
+) -> ChosenModel:
+    """The user's own key when they have one switched on; otherwise the
+    requested platform model (checked against both allowlists) or the default.
+
+    An own key wins over a model picked in the UI. Its whole purpose is that
+    this user's questions stop drawing on the deployment's budget, and a stale
+    picker selection must not undo that one question at a time.
+    """
+    byok = getattr(request.app.state, "byok", None)
+    if byok is not None:
+        key = await byok.active(user.user_id)
+        if key is not None:
+            # Message.model is 64 characters; the label is for people.
+            return ChosenModel(byok.chat_model(key), f"{key.model} (your key)"[:64], key)
     chosen = _pick_model(request, container, requested)
-    return container.chat_model(chosen.provider, chosen.model) if chosen else None
+    if chosen is None:
+        return ChosenModel(None, container.settings.llm.model)
+    return ChosenModel(container.chat_model(chosen.provider, chosen.model), chosen.model)
+
+
+def _provider_failure(exc: BaseException) -> bool:
+    """Whether an exception came out of a model provider call, as opposed to
+    this service's own code — only the former is the user's provider's fault."""
+    import openai
+
+    seen: BaseException | None = exc
+    for _ in range(8):
+        if seen is None:
+            return False
+        if isinstance(seen, (openai.OpenAIError, BlockedAddressError)):
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
+async def _on_own_key(request: Request, user: AuthUser, own_key: ActiveKey | None, work):
+    """Run the model work; when it fails on the user's own provider, say so
+    in their terms instead of as a server error. Never retried on our models."""
+    try:
+        return await work
+    except Exception as exc:
+        if own_key is None or not _provider_failure(exc):
+            raise
+        message = describe_failure(exc)
+        byok = getattr(request.app.state, "byok", None)
+        if byok is not None:
+            await byok.note_outcome(user.user_id, message)
+        log.info("byok_answer_failed", provider=own_key.provider, reason=message)
+        raise ByokProviderError(message) from exc
+
+
+async def _book_own_key(
+    request: Request, user: AuthUser, own_key: ActiveKey, meter: TokenMeter,
+    answer: str, meta: dict,
+) -> None:
+    """Record what the user's own key spent — for their eyes, not the quota."""
+    tokens_in, tokens_out = meter.byok_totals
+    await record_byok_tokens(
+        getattr(request.app.state, "usage", None),
+        account_id=user.user_id,
+        tokens=tokens_out or estimate_tokens(answer),
+        input_tokens=tokens_in,
+        meta={**meta, "provider": own_key.provider, "model": own_key.model},
+    )
+    byok = getattr(request.app.state, "byok", None)
+    if byok is not None:
+        await byok.note_outcome(user.user_id, None)
 
 
 async def _book(
@@ -336,13 +418,96 @@ async def _save_turn(
         get_logger(__name__).warning("transcript_save_failed", error=str(exc))
 
 
-async def _guard_input(guard, question: str):
+# How much of the conversation the input guard sees. Matches the guard policy's
+# `judge.include_context_turns`; the guard trims to its own setting anyway, so
+# sending more would only be payload.
+_GUARD_TURNS = 6
+_GUARD_TURN_CHARS = 2000
+
+
+@dataclass(frozen=True)
+class GuardContext:
+    """What the guard is told besides the text it judges.
+
+    Both halves were missing. The input guard saw each question alone — a
+    follow-up ("and the second one?") with nothing to follow, and a jailbreak
+    assembled over several turns as a run of harmless pieces. And neither guard
+    knew what the user's documents were, so a question about their own security
+    course was judged as if it came from nowhere (see `safety.corpus`).
+    """
+
+    history: list[dict[str, str]] = field(default_factory=list)
+    corpus: dict | None = None
+
+
+async def _recent_turns(db, thread_id: str | None) -> list[dict[str, str]]:
+    """The conversation so far, oldest first, from the stored transcript.
+
+    `thread_id` must already be verified as the caller's (`_owned_thread`).
+    Only screened text is in the transcript — `_save_turn` stores the answer
+    that cleared the output guard — so nothing here is unscreened model output.
+    """
+    if db is None or not thread_id:
+        return []
+    try:
+        tid = uuid.UUID(thread_id)
+        async with session_scope(db) as s:
+            rows = (
+                await s.execute(
+                    select(Message.role, Message.content)
+                    .where(Message.thread_id == tid)
+                    .order_by(Message.id.desc())
+                    .limit(_GUARD_TURNS)
+                )
+            ).all()
+    except Exception as exc:
+        # Context for the judge, not a precondition for answering.
+        log.warning("guard_history_unavailable", error=str(exc))
+        return []
+    return [
+        {"role": role, "content": (content or "")[:_GUARD_TURN_CHARS]}
+        for role, content in reversed(rows)
+    ]
+
+
+async def outside_tools(container: Container, db, user: AuthUser, shelf) -> bool:
+    """Whether this question's shelf may use the operator's outside tools
+    (graphrag/mcp/client.py): the owner switched it on, and some tool is live.
+    Free on a deployment with none configured — no database read."""
+    hub = getattr(container, "mcp_hub", None)
+    if hub is None or not hub.available:
+        return False
+    return await shelf_uses_external_tools(db, user, shelf)
+
+
+async def guard_context(
+    container: Container, db, user: AuthUser, shelf, thread_id: str | None
+) -> GuardContext:
+    """History and shelf profile for the guard — fetched only when it is on."""
+    if not container.guardrails.enabled:
+        return GuardContext()
+    history, corpus = await asyncio.gather(
+        _recent_turns(db, thread_id),
+        shelf_profile(container, db, user, shelf),
+    )
+    return GuardContext(history=history, corpus=corpus)
+
+
+async def _guard_input(guard, question: str, ctx: GuardContext | None = None):
     """The input guard, traced. Returns the verdict."""
-    with step(trace_steps.GUARD_INPUT, question=question) as s:
+    ctx = ctx or GuardContext()
+    with step(
+        trace_steps.GUARD_INPUT,
+        question=question,
+        context_turns=len(ctx.history),
+        corpus=bool(ctx.corpus),
+    ) as s:
         if not guard.enabled:
             s.skip("safety.enabled is false")
             return None
-        verdict = await guard.check_input(question)
+        verdict = await guard.check_input(
+            question, context=ctx.history or None, corpus=ctx.corpus
+        )
         s.output(
             action=verdict.action,
             blocked=verdict.blocked,
@@ -352,14 +517,27 @@ async def _guard_input(guard, question: str):
         return verdict
 
 
-async def _guard_output(guard, question: str, answer: str, sources, graph=()):
-    """The output guard, traced. Returns the verdict, or None when off."""
+async def _guard_output(
+    guard, question: str, answer: str, sources, graph=(), corpus: dict | None = None
+):
+    """The output guard, traced. Returns the verdict, or None when off.
+
+    Sends the system prompt for the guard's local leak check — configured on in
+    the policy since the start, and dead until now because nothing sent it. What
+    goes is `leak_reference()`, not the raw prompt: the raw prompt contains the
+    refusal sentence the model is told to repeat, so every correct refusal
+    would have been blocked as a leak. The prompt never reaches the judge; the
+    guard uses it only for that local comparison.
+    """
     docs = _context_docs(sources, graph)
     with step(trace_steps.GUARD_OUTPUT, answer=answer, docs=len(docs)) as s:
         if not guard.enabled:
             s.skip("safety.enabled is false")
             return None
-        verdict = await guard.check_output(question, answer, docs=docs)
+        verdict = await guard.check_output(
+            question, answer, docs=docs,
+            system_prompt=leak_reference(), corpus=corpus,
+        )
         s.output(
             action=verdict.action,
             blocked=verdict.blocked,
@@ -370,7 +548,7 @@ async def _guard_output(guard, question: str, answer: str, sources, graph=()):
         return verdict
 
 
-async def _gate(service, question, container, tenant, meter, shelf):
+async def _gate(service, question, container, tenant, meter, shelf, external=False):
     """The closed-domain gate, traced. Returns True when the question passes.
 
     The step records the score the decision turned on and the threshold it was
@@ -387,6 +565,13 @@ async def _gate(service, question, container, tenant, meter, shelf):
     with step(trace_steps.GATE_PROBE, question=question, min_relevance=min_rel) as s:
         if min_rel <= 0:
             s.skip("retrieval.min_relevance is 0, so the gate is disabled")
+            return True
+        if external:
+            # The shelf's owner let it reach outside tools, so "the documents
+            # don't cover this" is no longer a reason to refuse: the agent may
+            # find it elsewhere, and still refuses if it cannot.
+            _GATE.labels(outcome="external").inc()
+            s.skip("this shelf may use outside tools, so the documents need not cover it")
             return True
         probe = await _probe(service, question, tenant, meter, shelf)
         applies = bool(probe) and _gate_applies(probe)
@@ -412,17 +597,59 @@ async def _gate(service, question, container, tenant, meter, shelf):
         return passed
 
 
+async def _screen(
+    guard, question: str, guard_ctx: GuardContext, service, container, tenant,
+    meter, shelf, external=False,
+):
+    """The input guard and the relevance gate, side by side.
+
+    Each needs only the question: the guard judges it, the gate's probe
+    retrieves for it. One after the other they cost their sum, measured at
+    about 1.4 s and 3.4 s a question (docs/EVALUATION.md), which put an
+    off-topic refusal at 6-9 s. Side by side they cost the longer of the two.
+
+    The decision is the one the sequential code made: a block outranks an
+    off-topic refusal. A blocked question's probe has run for nothing and is
+    booked like any other spend (see `run_question`). It only embeds and
+    reranks, so nothing that writes text reads the question before the guard
+    has passed it.
+
+    Returns (the input verdict or None, whether the gate passed).
+    """
+    gate = asyncio.ensure_future(
+        _gate(service, question, container, tenant, meter, shelf, external)
+    )
+    try:
+        v_in = await _guard_input(guard, question, guard_ctx)
+    except BaseException:
+        gate.cancel()
+        raise
+    if v_in is not None and v_in.blocked:
+        # Settle the probe before answering, so its step is complete in the
+        # trace and its spend is on the meter. Its verdict no longer matters.
+        try:
+            await gate
+        except Exception as exc:
+            log.debug("probe_failed_after_block", error=str(exc))
+        return v_in, False
+    return v_in, await gate
+
+
 def _bill_step(meter, **meta) -> None:
     """Record what the run cost. A step rather than a log line because the
     inspector's whole point is that the expensive stages are visible."""
     tokens_in, tokens_out = meter.totals
     with step(trace_steps.BILLING, **meta) as s:
-        s.output(
-            input_tokens=tokens_in,
-            output_tokens=tokens_out,
-            model_calls=getattr(meter, "calls", 0),
-            provider_reported=getattr(meter, "reported", False),
-        )
+        out = {
+            "input_tokens": tokens_in,
+            "output_tokens": tokens_out,
+            "model_calls": getattr(meter, "calls", 0),
+            "provider_reported": getattr(meter, "reported", False),
+        }
+        if getattr(meter, "byok_calls", 0):
+            own_in, own_out = meter.byok_totals
+            out.update(own_key_input_tokens=own_in, own_key_output_tokens=own_out)
+        s.output(**out)
 
 
 @dataclass
@@ -436,6 +663,10 @@ class Answered:
     cited: frozenset[str] = frozenset()
     # ok | flagged | refused | off_topic | blocked | redacted
     outcome: str = "ok"
+    # The graph facts and community summaries behind `knowledge-graph` style
+    # citations ({"source", "text"}): what such a citation points at, for a
+    # reader checking the answer (the eval harness's judge does).
+    graph_context: list = field(default_factory=list)
 
     def source_payload(self) -> list[dict]:
         return [
@@ -458,6 +689,9 @@ async def run_question(
     model=None,
     model_name: str = "",
     meta: dict | None = None,
+    guard_ctx: GuardContext | None = None,
+    own_key: ActiveKey | None = None,
+    external_tools: bool = False,
 ) -> Answered:
     """One question through the whole pipeline: input guard, relevance gate,
     the agent (or the review loop), citation review, output guard, billing.
@@ -468,27 +702,39 @@ async def run_question(
     *while* it runs differs (see `api/streaming.py`).
     """
     meta = {"style": style, "preset": preset, **(meta or {})}
+    # Only when some outside tool is actually live: an opted-in shelf on a
+    # deployment whose servers are down answers as a closed-domain shelf.
+    hub = getattr(container, "mcp_hub", None)
+    external = external_tools and hub is not None and hub.available
+    if external:
+        meta["external_tools"] = True
     # One meter for the whole request. The probe below reranks before the agent
     # runs, and under a generative reranker that is real spend — a meter created
     # later inside `aanswer` would never see it.
     meter = TokenMeter()
     guard = container.guardrails
 
-    # Guardrails input check — before the model runs. A block short-circuits the
-    # whole request: no agent, no retrieval, no tokens spent. No-op when
-    # safety.enabled is false (guard.check_input returns an `allow`).
-    v_in = await _guard_input(guard, question)
+    # The guardrails input check and the closed-domain gate, side by side (see
+    # `_screen`). A block stops the request before any model writes a word. The
+    # gate answers only when the knowledge base covers the question: if no
+    # passage clears retrieval.min_relevance, an off-topic question gets an
+    # honest "not in the KB" instead of a general-knowledge answer.
+    # min_relevance = 0 disables the gate; safety.enabled = false the guard.
+    guard_ctx = guard_ctx or GuardContext()
+    v_in, passed = await _screen(
+        guard, question, guard_ctx, service, container, user.tenant_id, meter,
+        shelf, external,
+    )
     if v_in is not None and v_in.blocked:
+        # The probe ran alongside the guard, so even a block has spend to book.
+        _bill_step(meter, refused="blocked")
+        await _book(request, container, user, meter, {**meta, "refused": "blocked"})
         return Answered(
             v_in.refusal_message or _REFUSAL, [], [],
             safety=_safety_info(v_in, "input"), outcome="blocked",
         )
 
-    # Closed-domain gate: only answer when the knowledge base actually covers the
-    # question. One probe retrieval; if nothing clears retrieval.min_relevance, we
-    # refuse here — an off-topic question gets an honest "not in the KB" instead of
-    # a general-knowledge answer. min_relevance = 0 disables the gate.
-    if not await _gate(service, question, container, user.tenant_id, meter, shelf):
+    if not passed:
         # The probe still cost tokens under a generative reranker, and a refused
         # question is exactly when a caller would otherwise retry for free.
         _bill_step(meter, refused="off_topic")
@@ -498,20 +744,34 @@ async def run_question(
     # Async, not sync-in-threadpool: the API's checkpointer is the async saver,
     # which refuses sync `.invoke()`. Reviewed on every path now — a streamed
     # draft that the review loop repairs is simply superseded on screen.
-    answer_for = service.areview if service.review_enabled else service.aanswer
-    result = await answer_for(
-        question, style=style, thread_id=thread_id,
-        user_id=user.tenant_id, model=model, meter=meter,
-        shelf=shelf, preset=preset,
-    )
+    if service.review_enabled:
+        # On the user's own key the critic and reviser run there too.
+        work = service.areview(
+            question, style=style, thread_id=thread_id,
+            user_id=user.tenant_id, model=model, meter=meter,
+            shelf=shelf, preset=preset, review_model=model if own_key else None,
+        )
+    else:
+        work = service.aanswer(
+            question, style=style, thread_id=thread_id,
+            user_id=user.tenant_id, model=model, meter=meter,
+            shelf=shelf, preset=preset,
+        )
+    with allow_external_tools(external):
+        result = await _on_own_key(request, user, own_key, work)
     answer, sources, tool_calls = result.answer, result.sources, result.tool_calls
     # Read off the run, not the final text: the agent's tool loop resends the
     # whole prompt every turn, so the visible answer is a small fraction of what
     # the question actually cost. Captured before the guard can swap the text —
     # the model has already run, and billing the refusal that replaces a blocked
     # answer would make the most expensive requests the cheapest ones.
-    billable_in = result.input_tokens
-    billable = result.output_tokens or estimate_tokens(answer)
+    if own_key is None:
+        billable_in = result.input_tokens
+        billable = result.output_tokens or estimate_tokens(answer)
+    else:
+        # Only what ran on the deployment's keys (rerank, mostly) is ours.
+        billable_in, billable = meter.own_totals
+        own_answer = answer
 
     # Citation review (deterministic, no tokens): drops the sources behind a
     # refusal and sorts the ones the answer cited to the front.
@@ -522,7 +782,9 @@ async def run_question(
     # (swap in the sanitized, PII-clean text). The verdict rides back so the UI
     # can show why.
     safety = None
-    v_out = await _guard_output(guard, question, answer, sources, result.graph_context)
+    v_out = await _guard_output(
+        guard, question, answer, sources, result.graph_context, guard_ctx.corpus
+    )
     if v_out is not None:
         if v_out.blocked:
             answer, sources, tool_calls = (v_out.refusal_message or _REFUSAL), [], []
@@ -539,9 +801,12 @@ async def run_question(
         tenant_id=user.tenant_id, account_id=user.user_id,
         tokens=billable, input_tokens=billable_in, meta=meta,
     )
+    if own_key is not None:
+        await _book_own_key(request, user, own_key, meter, own_answer, meta)
     return Answered(
         answer, sources, tool_calls, safety,
         cited=citations.cited if citations else frozenset(), outcome=outcome,
+        graph_context=[] if outcome == "blocked" else list(result.graph_context or []),
     )
 
 
@@ -573,15 +838,17 @@ async def query(
     # it deliberately for this question.
     preset = req.preset or shelf.preset
     stream = req.stream if req.stream is not None else container.settings.api.stream
-    chosen = _pick_model(request, container, req.model)
-    model = container.chat_model(chosen.provider, chosen.model) if chosen else None
-    model_name = chosen.model if chosen else container.settings.llm.model
+    chosen = await choose_model(request, container, user, req.model)
+    model, model_name = chosen.model, chosen.name
+    guard_ctx = await guard_context(container, db, user, shelf, thread_id)
+    external = await outside_tools(container, db, user, shelf)
 
     def ask(**meta) -> Awaitable[Answered]:
         return run_question(
             request=request, container=container, service=service, user=user,
             question=req.question, style=req.style, preset=preset, shelf=shelf.slug,
             thread_id=req.thread_id, model=model, model_name=model_name, meta=meta,
+            guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
         )
 
     if not stream:
@@ -645,17 +912,26 @@ async def compare(
     preset = req.preset or shelf.preset
     meter = TokenMeter()
     guard = container.guardrails
+    guard_ctx = await guard_context(container, db, user, shelf, thread_id)
     # Screen the composed question: subjects AND aspects are user-supplied,
-    # and either one can carry an injection.
-    v_in = await _guard_input(guard, question)
+    # and either one can carry an injection. The gate runs alongside.
+    external = await outside_tools(container, db, user, shelf)
+    v_in, passed = await _screen(
+        guard, question, guard_ctx, service, container, user.tenant_id, meter,
+        shelf.slug, external,
+    )
     if v_in is not None and v_in.blocked:
+        _bill_step(meter, refused="blocked", endpoint="compare")
+        await _book(
+            request, container, user, meter,
+            {"style": req.style, "preset": preset,
+             "endpoint": "compare", "refused": "blocked"},
+        )
         return _response(
             v_in.refusal_message or _REFUSAL, [], [], _safety_info(v_in, "input")
         )
 
-    if not await _gate(
-        service, question, container, user.tenant_id, meter, shelf.slug
-    ):
+    if not passed:
         _bill_step(meter, refused="off_topic", endpoint="compare")
         await _book(
             request, container, user, meter,
@@ -664,20 +940,27 @@ async def compare(
         )
         return _response(CLOSED_DOMAIN_REFUSAL, [], [])
 
-    result = await service.aanswer(
-        question, style=req.style, thread_id=req.thread_id, user_id=user.tenant_id,
-        model=_chat_model(request, container, req.model), meter=meter,
-        shelf=shelf.slug, preset=preset,
-    )
+    chosen = await choose_model(request, container, user, req.model)
+    with allow_external_tools(external):
+        result = await _on_own_key(request, user, chosen.own_key, service.aanswer(
+            question, style=req.style, thread_id=req.thread_id, user_id=user.tenant_id,
+            model=chosen.model, meter=meter, shelf=shelf.slug, preset=preset,
+        ))
     answer, sources, tool_calls = result.answer, result.sources, result.tool_calls
     # Before the guard can replace the text; see the note in `query` above.
-    billable_in = result.input_tokens
-    billable = result.output_tokens or estimate_tokens(answer)
+    if chosen.own_key is None:
+        billable_in = result.input_tokens
+        billable = result.output_tokens or estimate_tokens(answer)
+    else:
+        billable_in, billable = meter.own_totals
+    drafted = answer
 
     sources, citations = _review_citations(answer, result)
 
     safety = None
-    v_out = await _guard_output(guard, question, answer, sources, result.graph_context)
+    v_out = await _guard_output(
+        guard, question, answer, sources, result.graph_context, guard_ctx.corpus
+    )
     if v_out is not None:
         if v_out.blocked:
             answer, sources, tool_calls = (v_out.refusal_message or _REFUSAL), [], []
@@ -697,6 +980,11 @@ async def compare(
         meta={"style": req.style, "preset": preset,
               "stream": False, "endpoint": "compare"},
     )
+    if chosen.own_key is not None:
+        await _book_own_key(
+            request, user, chosen.own_key, meter, drafted,
+            {"style": req.style, "preset": preset, "endpoint": "compare"},
+        )
     return _response(
         answer, sources, tool_calls, safety,
         cited=citations.cited if citations else frozenset(),

@@ -6,27 +6,38 @@
 // stream, in the same stars and emission colours as a chat answer's run.
 
 import clsx from "clsx";
-import { Activity, FileText, Trash2, TriangleAlert, Upload as UploadIcon, X } from "lucide-react";
+import {
+  Activity,
+  CloudDownload,
+  FileText,
+  Trash2,
+  TriangleAlert,
+  Upload as UploadIcon,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import {
   ApiError,
   deleteFile,
+  drivePickerConfig,
   followIngest,
   ingestStatus,
   listFiles,
   uploadFile,
+  type DrivePickerConfig,
   type IngestJob,
   type LimitDetail,
   type StoredFile,
   type TraceStep,
 } from "../api";
+import { chooseFromDrive, DriveError, prepareDrive } from "../lib/drive";
 import { pulse } from "../lib/nebula";
 import { ingestStations } from "../lib/run";
 import { QuotaBanner } from "./chat/QuotaBanner";
 import { Star } from "./chat/RunStrip";
-import { Alert, Skeleton, Spinner } from "./ui";
+import { Alert, Button, Skeleton, Spinner } from "./ui";
 
 const POLL_MS = 1500;
 // ~3 minutes. Past that a document still reading "uploaded" is not slow, it is
@@ -36,7 +47,7 @@ const MAX_STALE_POLLS = 120;
 // Mirrors the loader registry in `graphrag/ingestion/loaders/__init__.py`.
 // This list only filters the file picker — the server decides for real, and
 // returns 415 for anything no loader claims. Keep them in step.
-const ACCEPT = [
+const SUFFIXES = [
   ".pdf",
   ".docx", ".pptx",
   ".txt", ".md", ".markdown", ".rst",
@@ -44,7 +55,8 @@ const ACCEPT = [
   ".csv", ".tsv", ".xlsx", ".xlsm",
   ".json", ".jsonl", ".ndjson",
   ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff",
-].join(",");
+];
+const ACCEPT = SUFFIXES.join(",");
 
 type Phase = "uploading" | "queued" | "running" | "done" | "partial" | "error";
 
@@ -90,6 +102,9 @@ export function DocumentsPanel({
   const [quota, setQuota] = useState<LimitDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [leaving, setLeaving] = useState(false);
+  // Google Drive import: null when the server has no Google project for it.
+  const [drive, setDrive] = useState<DrivePickerConfig | null>(null);
+  const [driveBusy, setDriveBusy] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   // Live streams per job, so closing the panel or switching shelf stops them.
   const streams = useRef(new Map<string, AbortController>());
@@ -244,12 +259,19 @@ export function DocumentsPanel({
     }
   }
 
-  async function upload(fileList: globalThis.FileList | null) {
-    if (!fileList?.length) return;
-    setError("");
-    setQuota(null);
+  useEffect(() => {
+    drivePickerConfig().then(setDrive, () => setDrive(null));
+  }, []);
 
-    for (const file of Array.from(fileList)) {
+  /** `problems`: files that never made it this far (from Drive), told
+   *  alongside whatever the uploads themselves run into. */
+  async function upload(fileList: globalThis.FileList | File[] | null, problems: string[] = []) {
+    if (!fileList?.length && problems.length === 0) return;
+    setError(problems.join(" "));
+    setQuota(null);
+    const tell = (message: string) => setError((prev) => (prev ? `${prev} ${message}` : message));
+
+    for (const file of Array.from(fileList ?? [])) {
       const key = `${Date.now()}-${file.name}`;
       setJobs((prev) => [{ key, name: file.name, phase: "uploading", sent: 0, steps: [] }, ...prev]);
       try {
@@ -259,10 +281,35 @@ export function DocumentsPanel({
       } catch (err) {
         setJobs((prev) => prev.filter((j) => j.key !== key));
         if (err instanceof ApiError && err.limit) setQuota(err.limit);
-        else setError(err instanceof Error ? err.message : `Could not upload ${file.name}.`);
+        else tell(err instanceof Error ? err.message : `Could not upload ${file.name}.`);
       }
     }
   }
+
+  async function fromDrive() {
+    if (!drive) return;
+    setError("");
+    setDriveBusy("Waiting for Google…");
+    try {
+      const { files: picked, problems } = await chooseFromDrive(drive, SUFFIXES, (count) =>
+        setDriveBusy(count === 1 ? "Getting 1 file from Drive…" : `Getting ${count} files from Drive…`),
+      );
+      // From here each file has its own row, as if it had been dropped in.
+      setDriveBusy("");
+      await upload(picked, problems);
+    } catch (err) {
+      // An empty message: the user closed Google's window themselves.
+      if (!(err instanceof DriveError && !err.message)) {
+        setError(err instanceof Error && err.message ? err.message : "Couldn't add files from Drive.");
+      }
+    } finally {
+      setDriveBusy("");
+    }
+  }
+
+  // Google's libraries load when the user reaches for the button, not before:
+  // nothing is fetched from Google for anyone who never uses it.
+  const warmDrive = () => void prepareDrive().catch(() => undefined);
 
   async function remove(file: StoredFile) {
     try {
@@ -344,6 +391,19 @@ export function DocumentsPanel({
           </span>
           <span className="mt-0.5 text-xs text-muted">PDF, Word, slides, text, spreadsheets, images</span>
         </button>
+        {drive && (
+          <Button
+            className="w-full"
+            disabled={atLimit}
+            loading={driveBusy !== ""}
+            onPointerEnter={warmDrive}
+            onFocus={warmDrive}
+            onClick={() => void fromDrive()}
+          >
+            {driveBusy === "" && <CloudDownload className="h-4 w-4" />}
+            {driveBusy || "Add from Google Drive"}
+          </Button>
+        )}
         <input
           ref={inputRef}
           type="file"
