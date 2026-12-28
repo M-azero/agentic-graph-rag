@@ -251,6 +251,9 @@ export const auth = {
     request<Ack>("/auth/reset-password", json({ email, code, password })),
   changePassword: (current_password: string, new_password: string) =>
     request<Ack>("/auth/change-password", json({ current_password, new_password })),
+  // Erases the account and everything in it. The server asks for the password
+  // again, and clears the session cookie on success.
+  deleteAccount: (password: string) => request<Ack>("/auth/delete-account", json({ password })),
 
   // Signed-in devices.
   sessions: () => request<{ sessions: SessionInfo[] }>("/auth/sessions"),
@@ -478,6 +481,26 @@ export interface DrivePickerConfig {
 }
 
 /** Null when this server has no Google project set up for Drive import. */
+// -- privacy policy and terms ---------------------------------------------------
+
+export type LegalProcessor = { name: string; based_in: string; purpose: string };
+
+export type LegalFacts = {
+  operator: string | null;
+  contact_email: string | null;
+  country: string | null;
+  hosting: string | null;
+  processors: LegalProcessor[];
+  web_search: boolean;
+  drive_import: boolean;
+  trace_minutes: number;
+  backup_days: number;
+};
+
+/** Read from the running configuration, so the pages list the services this
+ * deployment really uses. Public: no sign-in needed. */
+export const legalFacts = () => request<LegalFacts>("/legal");
+
 export async function drivePickerConfig(): Promise<DrivePickerConfig | null> {
   try {
     return await request<DrivePickerConfig>("/ingest/drive-picker");

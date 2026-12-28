@@ -729,6 +729,8 @@ function Closing({ main }: { main: { to: string; label: string } }) {
             <a href={__SOURCE_URL__} target="_blank" rel="noreferrer" className={underline}>
               Source code
             </a>
+            <Link to="/privacy" className={underline}>Privacy</Link>
+            <Link to="/terms" className={underline}>Terms</Link>
             {!__CONTACT_EMAIL__ && (
               <a href={`${__SOURCE_URL__}/issues`} target="_blank" rel="noreferrer" className={underline}>
                 Report an issue

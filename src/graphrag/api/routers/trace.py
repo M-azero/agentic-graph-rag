@@ -167,15 +167,21 @@ async def trace_query(
 
     async def run() -> dict:
         """Exactly the pipeline `/query` runs — the same function, not a copy."""
-        done = await run_question(
-            request=request, container=container, service=service, user=user,
-            question=req.question, style=req.style, preset=preset, shelf=shelf.slug,
-            # A throwaway thread, so inspecting a run never lands in a real
-            # conversation's memory or its transcript.
-            thread_id=f"trace-{tracer.trace_id}",
-            model=model, model_name=model_name, meta={"traced": True},
-            guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
-        )
+        # A throwaway thread, so inspecting a run never lands in a real
+        # conversation's memory or its transcript; forgotten once it ends.
+        thread = f"trace-{tracer.trace_id}"
+        try:
+            done = await run_question(
+                request=request, container=container, service=service, user=user,
+                question=req.question, style=req.style, preset=preset, shelf=shelf.slug,
+                thread_id=thread,
+                model=model, model_name=model_name, meta={"traced": True},
+                guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
+            )
+        finally:
+            from graphrag.mcp.tools import forget_run
+
+            await forget_run(container, user.tenant_id, shelf.slug, thread)
         return {
             "answer": done.answer,
             "sources": done.source_payload(),

@@ -80,6 +80,17 @@ export default function Signup() {
         >
           Continue
         </Button>
+        <p className="text-center text-xs leading-relaxed text-muted">
+          By continuing you agree to the{" "}
+          <Link to="/terms" className="underline decoration-line/30 underline-offset-[3px] hover:text-strong">
+            terms
+          </Link>{" "}
+          and the{" "}
+          <Link to="/privacy" className="underline decoration-line/30 underline-offset-[3px] hover:text-strong">
+            privacy policy
+          </Link>
+          .
+        </p>
       </form>
     </AuthLayout>
   );

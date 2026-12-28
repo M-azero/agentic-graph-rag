@@ -307,6 +307,10 @@ class ResetPasswordRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
+
 class ChangePasswordRequest(BaseModel):
     # Length is validated by `validate_password`, not here: a bound of 1 lets
     # the server return its own "too short" message rather than a 422 the UI
@@ -584,6 +588,7 @@ class PurgeResult(BaseModel):
     graph_nodes: int = 0
     files_removed: int = 0
     vectors_removed: bool = False
+    memory_threads: int = 0
     rows_removed: bool = False
     errors: list[str] = []
 
