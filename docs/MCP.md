@@ -99,6 +99,14 @@ mode is no longer needed. OpenAI offers custom MCP servers to **Business** and
 can add one. Deep research and company knowledge use the `search` and `fetch`
 tools, which follow ChatGPT's shapes.
 
+Creating the plugin only connects it: **install** it as well, then start a
+**new chat** and turn it on there. A chat that was open before the install does
+not see it, and ChatGPT answers that the plugin is not active or its runtime has
+not started. On the server side the connection looks complete either way
+(registration, consent, token, `tools/list`), so check these two steps first.
+Every tool advertises `_meta.securitySchemes` (OAuth, with the scopes it needs)
+and plain JSON schemas, which is what ChatGPT reads.
+
 ### Gemini
 
 On **gemini.google.com**, go to **Settings → Connected Apps** (on some accounts

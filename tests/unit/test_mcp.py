@@ -600,3 +600,85 @@ def test_search_and_fetch_follow_the_chatgpt_shape(env, monkeypatch):
 
     missing = _call(client, USER_KEY, "fetch", id="~:nope")
     assert missing["isError"] is True
+
+
+# -- what ChatGPT reads ---------------------------------------------------------------------
+
+
+def test_tools_publish_plain_schemas_and_how_they_are_reached(env):
+    """No `$ref`, `$defs` or nullable `anyOf` in any published schema, every
+    tool states all three behaviour hints, and `_meta.securitySchemes` says
+    which grant reaches it — read tools need `rag`, writers `rag.write` too."""
+    import json
+
+    client, *_ = env
+    tools = _rpc(client, USER_KEY, "tools/list").json()["result"]["tools"]
+    assert tools
+    for tool in tools:
+        for key in ("inputSchema", "outputSchema"):
+            text = json.dumps(tool.get(key) or {})
+            assert "$ref" not in text and "$defs" not in text, (tool["name"], key)
+            assert "anyOf" not in text, (tool["name"], key)
+        hints = tool["annotations"]
+        assert {"readOnlyHint", "destructiveHint", "openWorldHint"} <= set(hints), tool["name"]
+        schemes = tool["_meta"]["securitySchemes"]
+        assert schemes[0]["type"] == "oauth2"
+        wanted = ["rag"] if hints["readOnlyHint"] else ["rag", "rag.write"]
+        assert schemes[0]["scopes"] == wanted, tool["name"]
+        assert tool["_meta"]["openai/toolInvocation/invoking"]
+    by_name = {t["name"]: t for t in tools}
+    # Optional arguments are plain strings that default to empty.
+    shelf = by_name["search"]["inputSchema"]["properties"]["shelf"]
+    assert shelf["type"] == "string" and shelf["default"] == ""
+
+
+def test_an_empty_shelf_means_the_default_one(env, monkeypatch):
+    client, app, _ = env
+    seen = {}
+
+    async def fake_search(self, query, shelf=None):
+        seen["shelf"] = shelf
+        from graphrag.mcp.tools import SearchOut
+
+        return SearchOut(results=[])
+
+    monkeypatch.setattr("graphrag.mcp.tools.Tools.search", fake_search)
+    result = _call(client, USER_KEY, "search", query="anything", shelf="")
+    assert result.get("isError") is not True
+    assert seen["shelf"] is None
+
+
+def test_issuer_metadata_also_answers_on_derived_paths(env):
+    client, *_ = env
+    bare = client.get("/.well-known/oauth-authorization-server").json()
+    for path in ("/.well-known/oauth-authorization-server/api/mcp",
+                 "/.well-known/oauth-authorization-server/api"):
+        reply = client.get(path)
+        assert reply.status_code == 200, path
+        assert reply.json() == bare
+    # Not an OpenID provider: a clean 404, never a page that looks like success.
+    assert client.get("/.well-known/openid-configuration").status_code == 404
+
+
+def test_plain_schema_inlines_refs_and_folds_nullables():
+    from graphrag.mcp.tools import plain_schema
+
+    schema = {
+        "$defs": {
+            "Hit": {"type": "object", "properties": {"id": {"type": "string"}}},
+            "Loop": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Loop"}}},
+        },
+        "type": "object",
+        "properties": {
+            "hits": {"type": "array", "items": {"$ref": "#/$defs/Hit"}},
+            "note": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
+            "loop": {"$ref": "#/$defs/Loop"},
+        },
+    }
+    out = plain_schema(schema)
+    assert "$defs" not in out
+    assert out["properties"]["hits"]["items"] == schema["$defs"]["Hit"]
+    assert out["properties"]["note"] == {"type": ["string", "null"], "default": None}
+    # A self-reference stops at the first repeat instead of recursing forever.
+    assert out["properties"]["loop"]["properties"]["next"] == {"$ref": "#/$defs/Loop"}
+    assert plain_schema(None) is None

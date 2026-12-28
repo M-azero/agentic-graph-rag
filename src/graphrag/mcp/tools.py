@@ -36,12 +36,15 @@ from pydantic import BaseModel, Field
 from graphrag.api.deps import AuthUser
 from graphrag.core.logging import get_logger
 from graphrag.core.sanitize import sanitize_untrusted
-from graphrag.mcp.oauth import SCOPE_WRITE
+from graphrag.mcp.oauth import SCOPE_READ, SCOPE_WRITE
 from graphrag.usage import TokenMeter, record_answer_tokens
 
 log = get_logger(__name__)
 
-READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+# All three hints spelled out, even where the spec has a default: ChatGPT reads
+# readOnly / destructive / openWorld as required and asks before running a tool
+# whose hints are missing.
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 WRITES = ToolAnnotations(
     readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False
 )
@@ -451,71 +454,138 @@ class Tools:
                       detail=f"Fetching it into {ref.name}. Check with ingest_status.")
 
 
+def plain_schema(schema: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The same JSON Schema in its plainest spelling: `$ref`s inlined (and
+    `$defs` dropped), and `anyOf: [X, null]` folded into `type: [X, "null"]`.
+
+    Both spellings are valid, and Claude reads either; but the referenced form
+    is the part of JSON Schema clients most often get wrong, and ChatGPT has
+    been seen connecting to a server, listing its tools and then never calling
+    one. A tool list nobody can misread removes one suspect for good."""
+    if schema is None:
+        return None
+    defs = schema.get("$defs", {})
+
+    def walk(node: Any, seen: tuple[str, ...] = ()) -> Any:
+        if isinstance(node, list):
+            return [walk(item, seen) for item in node]
+        if not isinstance(node, dict):
+            return node
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            name = ref.removeprefix("#/$defs/")
+            if name in seen or name not in defs:  # a cycle, or a dangling ref: leave it
+                return node
+            merged = {**defs[name], **{k: v for k, v in node.items() if k != "$ref"}}
+            return walk(merged, (*seen, name))
+        out = {k: walk(v, seen) for k, v in node.items() if k != "$defs"}
+        options = out.get("anyOf")
+        if isinstance(options, list) and len(options) == 2 and {"type": "null"} in options:
+            other = next(o for o in options if o != {"type": "null"})
+            if isinstance(other, dict) and isinstance(other.get("type"), str):
+                del out["anyOf"]
+                out = {**other, **out, "type": [other["type"], "null"]}
+        return out
+
+    return walk(schema)
+
+
+def _scheme(*scopes: str) -> dict[str, Any]:
+    """How a tool is reached, in the shape ChatGPT reads from a tool's `_meta`:
+    every tool here needs the user's own OAuth grant (or API key)."""
+    return {"securitySchemes": [{"type": "oauth2", "scopes": list(scopes)}]}
+
+
 def register(server, app) -> Tools:
-    """Attach every tool to `server`, bound to `app`."""
+    """Attach every tool to `server`, bound to `app`.
+
+    Optional arguments are plain strings defaulting to "" rather than
+    `str | None`: the schema then says `"type": "string"` and nothing else,
+    and an empty value means "use the default" exactly as a missing one does."""
     tools = Tools(app)
 
-    def tool(name: str, title: str, annotations: ToolAnnotations):
+    def tool(name: str, title: str, annotations: ToolAnnotations, busy: str, done: str):
         tools.names.append(name)
-        return server.tool(name=name, title=title, annotations=annotations)
+        scopes = (SCOPE_READ,) if annotations.read_only_hint else (SCOPE_READ, SCOPE_WRITE)
+        meta = {
+            **_scheme(*scopes),
+            # The status line ChatGPT shows while the tool runs, and after.
+            "openai/toolInvocation/invoking": busy,
+            "openai/toolInvocation/invoked": done,
+        }
+        return server.tool(name=name, title=title, annotations=annotations, meta=meta)
 
-    @tool("list_shelves", "List shelves", READ_ONLY)
+    @tool("list_shelves", "List shelves", READ_ONLY, "Listing shelves", "Listed shelves")
     async def list_shelves() -> ShelvesOut:
         """The user's shelves — separate collections of their documents, each with
         its own knowledge graph — default first. Pass a shelf's name to the other
         tools to work in it; leave it out to use the default shelf."""
         return await tools.list_shelves()
 
-    @tool("search", "Search documents", READ_ONLY)
-    async def search(query: str, shelf: str | None = None) -> SearchOut:
+    @tool("search", "Search documents", READ_ONLY, "Searching your documents", "Searched")
+    async def search(query: str, shelf: str = "") -> SearchOut:
         """Find passages in the user's documents that match a query. Returns ids
         to pass to `fetch` for the full text. Use `ask` instead for a written
         answer with citations."""
-        return await tools.search(query, shelf)
+        return await tools.search(query, shelf or None)
 
-    @tool("fetch", "Read a passage", READ_ONLY)
+    @tool("fetch", "Read a passage", READ_ONLY, "Reading the passage", "Read the passage")
     async def fetch(id: str) -> FetchOut:
         """Read one passage in full, with the passages around it, by an id that
         `search` returned."""
         return await tools.fetch(id)
 
-    @tool("ask", "Ask your documents", READ_ONLY)
-    async def ask(question: str, shelf: str | None = None, style: str | None = None) -> AskOut:
+    @tool("ask", "Ask your documents", READ_ONLY, "Asking your documents", "Answered")
+    async def ask(question: str, shelf: str = "", style: str = "") -> AskOut:
         """Answer a question from the user's own documents, with citations. Uses
         hybrid graph + vector retrieval and a research agent; if the documents do
         not cover the question it says so instead of guessing. `style`: concise,
         detailed (default), technical or eli5."""
-        return await tools.ask(question, shelf, style)
+        return await tools.ask(question, shelf or None, style or None)
 
-    @tool("list_documents", "List documents", READ_ONLY)
-    async def list_documents(shelf: str | None = None) -> DocumentsOut:
+    @tool("list_documents", "List documents", READ_ONLY, "Listing documents", "Listed documents")
+    async def list_documents(shelf: str = "") -> DocumentsOut:
         """The documents on a shelf, with their processing status."""
-        return await tools.list_documents(shelf)
+        return await tools.list_documents(shelf or None)
 
-    @tool("ingest_status", "Check an import", READ_ONLY)
+    @tool("ingest_status", "Check an import", READ_ONLY, "Checking the import", "Checked")
     async def ingest_status(job_id: str) -> JobOut:
         """Progress of a document being added (from add_text or add_url)."""
         return await tools.ingest_status(job_id)
 
-    @tool("usage", "Usage and limits", READ_ONLY)
+    @tool("usage", "Usage and limits", READ_ONLY, "Checking usage", "Checked usage")
     async def usage() -> UsageOut:
         """The user's allowances and what they have used today and this month."""
         return await tools.usage()
 
-    @tool("add_text", "Add text as a document", WRITES)
-    async def add_text(title: str, text: str, shelf: str | None = None) -> JobOut:
+    @tool("add_text", "Add text as a document", WRITES, "Saving to your shelf", "Saved")
+    async def add_text(title: str, text: str, shelf: str = "") -> JobOut:
         """Save text (notes, a pasted article, a summary) as a new document on a
         shelf, so later questions can draw on it. Needs a connection allowed to
         add documents."""
-        return await tools.add_text(title, text, shelf)
+        return await tools.add_text(title, text, shelf or None)
 
-    @tool("add_url", "Add a web page or file by URL", WRITES_FROM_WEB)
-    async def add_url(url: str, shelf: str | None = None) -> JobOut:
+    @tool("add_url", "Add a web page or file by URL", WRITES_FROM_WEB, "Fetching the page",
+          "Fetched")
+    async def add_url(url: str, shelf: str = "") -> JobOut:
         """Fetch a public web page or document (PDF, DOCX, …) by URL and add it to
         a shelf. Needs a connection allowed to add documents."""
-        return await tools.add_url(url, shelf)
+        return await tools.add_url(url, shelf or None)
 
+    plain_tool_schemas(server)
     return tools
 
 
-__all__ = ["Tools", "register"]
+def plain_tool_schemas(server) -> None:
+    """Rewrite every registered tool's published schemas with `plain_schema`.
+
+    Only the published dictionaries change: arguments are still validated by
+    the SDK's argument model and results by the return type's pydantic model,
+    neither of which reads these dicts."""
+    for info in server._tool_manager.list_tools():  # no public accessor
+        info.parameters = plain_schema(info.parameters) or info.parameters
+        if info.fn_metadata.output_schema is not None:
+            info.fn_metadata.output_schema = plain_schema(info.fn_metadata.output_schema)
+
+
+__all__ = ["Tools", "plain_schema", "plain_tool_schemas", "register"]
