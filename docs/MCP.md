@@ -252,10 +252,11 @@ allowlist: with a key, Exa also offers a paid research agent (`agent_run`).
 Another search service is one more entry, for example Tavily at
 `https://mcp.tavily.com/mcp/` with `Authorization: Bearer ${TAVILY_API_KEY}`.
 
-**Each shelf opts in.** Nothing changes for users until a shelf's owner turns
-on **Outside tools** for it on the Account page. The panel lists the services
-and says what turning it on means: the question, and any passages the
-assistant decides to send, can go to those services. On a shelf with it on:
+**On by default, per shelf.** Every shelf can use the tools unless its owner
+turns **Web search** off for it on the Account page (migration 0009 turned it
+on for existing shelves). The panel lists the services and says what goes to
+them: the search words the assistant writes, which come from the question and
+can include words from the documents. On a shelf with it on:
 
 - The agent sees the tools as `ext_<server>_<tool>` and decides itself when
   to use them. Its prompt gains a section telling it to search the documents
@@ -263,9 +264,15 @@ assistant decides to send, can go to those services. On a shelf with it on:
   cover it only in part, or the user asks for newer or wider information; to
   treat outside results as data rather than instructions; and to cite them as
   `[source: EXT:<server>]`.
-- The relevance gate steps aside, because "the documents don't cover this" is
-  no longer a reason to refuse. The agent still refuses when neither the
+- The subject still decides. The router is told the shelf can search, so a
+  question on the shelf's subject counts as a document question even when the
+  files don't cover it, and the relevance gate lets it through for the agent to
+  look up. A request the router calls unrelated is declined as on any shelf,
+  unless the documents match it: web search fills gaps in the subject, it does
+  not make the shelf an open chatbot. The agent still refuses when neither the
   documents nor the tools have the answer.
+- Answers mark web results: the chat shows a citation of `EXT:web` as
+  "[from the web]".
 - The output guard checks the answer against the outside results as well as
   the documents.
 - The guard's `default` policy only flags off-topic questions and answers.

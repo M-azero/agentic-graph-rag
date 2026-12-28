@@ -183,7 +183,8 @@ retrieval is a decision, not a fixed pipeline.
 **Use it from other AI apps**
 - A built-in MCP server makes your shelves available to Claude, ChatGPT and
   Gemini. Users sign in with OAuth, and other clients can use API keys.
-- An MCP client gives shelves that opt in outside tools, such as web search.
+- An MCP client gives shelves outside tools such as web search, on by default:
+  the agent decides when a question needs it, and only for the shelf's subject.
 
 **Run it as a service**
 - Accounts with email verification, sessions, API keys, password reset and

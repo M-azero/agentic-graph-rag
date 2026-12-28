@@ -16,6 +16,17 @@ import remarkGfm from "remark-gfm";
 // monospace, which is a fine outcome.
 const LANGUAGES = { python, typescript, javascript: typescript, bash, json, yaml, sql, xml };
 
+// A citation of an outside tool reads "[source: EXT:web]" in the answer. Shown
+// as "[from the web]" so a reader sees at a glance what did not come from
+// their own documents.
+const OUTSIDE = /\[source:\s*EXT:([^\]\s]+)\s*\]/g;
+
+export function plainOutsideCitations(text: string): string {
+  return text.replace(OUTSIDE, (_, name: string) =>
+    name.toLowerCase() === "web" ? "[from the web]" : `[from ${name}]`,
+  );
+}
+
 /** Renders an answer's markdown.
  *
  *  Memoized on the text because streaming re-renders this on every token, and
@@ -35,7 +46,7 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
           ),
         }}
       >
-        {children}
+        {plainOutsideCitations(children)}
       </ReactMarkdown>
     </div>
   );

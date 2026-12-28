@@ -298,9 +298,10 @@ class Shelf(Base):
         Boolean, nullable=False, default=False, server_default="false"
     )
     # May the agent use the operator's outside tools (web search and the like,
-    # graphrag/mcp/client.py) on this shelf? Off until the owner says so.
+    # graphrag/mcp/client.py) on this shelf? On unless the owner turns it off:
+    # the agent decides per question whether a search is worth it (0009).
     external_tools: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default="false"
+        Boolean, nullable=False, default=True, server_default="true"
     )
     created_at: Mapped[datetime] = _now()
 

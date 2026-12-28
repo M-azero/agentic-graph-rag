@@ -136,11 +136,12 @@ async def shelf_by_id(db, owner: uuid.UUID | None, shelf_id: uuid.UUID | None) -
 
 
 async def shelf_uses_external_tools(db, user, ref: ShelfRef) -> bool:
-    """Whether the shelf's owner let it use the operator's outside tools.
+    """Whether this shelf may use the operator's outside tools: on unless its
+    owner turned them off.
 
     Read on demand rather than carried on `ShelfRef`: only a deployment with
-    outside tools configured ever asks, and the implicit default shelf has no
-    row at all until its owner switches this on.
+    outside tools configured ever asks. The implicit default shelf has no row
+    until its owner changes something, and no row means the default: on.
     """
     owner = account_uuid(user)
     if db is None or owner is None:
@@ -151,7 +152,8 @@ async def shelf_uses_external_tools(db, user, ref: ShelfRef) -> bool:
         else query.where(Shelf.is_default.is_(True))
     )
     async with session_scope(db) as s:
-        return bool((await s.execute(query)).scalar_one_or_none())
+        value = (await s.execute(query)).scalar_one_or_none()
+    return True if value is None else bool(value)
 
 
 async def ensure_default(db, owner: uuid.UUID | None) -> ShelfRef:
