@@ -45,6 +45,7 @@ from graphrag.core.logging import get_logger
 from graphrag.core.safehttp import BlockedAddressError
 from graphrag.db.engine import session_scope
 from graphrag.db.models import Message, Thread
+from graphrag.exams.tool import use_exam_cards
 from graphrag.limits import enforce_message_limits
 from graphrag.llm.registry import resolve_model
 from graphrag.pipelines import QueryService
@@ -980,9 +981,18 @@ async def run_question(
     guard_ctx: GuardContext | None = None,
     own_key: ActiveKey | None = None,
     external_tools: bool = False,
+    focus: str | None = None,
+    exam_cards: list[dict] | None = None,
 ) -> Answered:
     """One question through the whole pipeline: input guard, relevance gate,
     the agent (or the review loop), citation review, output guard, billing.
+
+    `focus` is set for a study command (graphrag/study.py): `question` is then
+    the instructions the server wrote, and `focus` the short request they came
+    from ("Quiz on cells from my documents"), which is what the guard, the
+    gate and the output checks read. The router is skipped: a command is a
+    request about the documents by construction. `exam_cards` are the shelf's
+    past papers, for the exam preset's `exam_papers` tool.
 
     The single definition every entry point uses — `/query` in both its forms
     and the pipeline inspector. A streamed answer and an unstreamed one make the
@@ -1009,9 +1019,10 @@ async def run_question(
     # honest "not in the KB" instead of a general-knowledge answer.
     # min_relevance = 0 disables the gate; safety.enabled = false the guard.
     guard_ctx = guard_ctx or GuardContext()
+    asked = focus or question
     v_in, decision, passed, pending = await _screen(
-        guard, question, guard_ctx, service, container, user.tenant_id, meter,
-        shelf, external,
+        guard, asked, guard_ctx, service, container, user.tenant_id, meter,
+        shelf, external, use_router=focus is None,
     )
     if v_in is not None and v_in.blocked:
         # The probe ran alongside the guard, so even a block has spend to book.
@@ -1027,7 +1038,7 @@ async def run_question(
         # documents: the router's reply is the answer, and nothing was
         # retrieved for it.
         return await _router_reply(
-            request, container, user, guard, question, decision, guard_ctx, meter, meta,
+            request, container, user, guard, asked, decision, guard_ctx, meter, meta,
             pending=pending,
         )
 
@@ -1054,7 +1065,7 @@ async def run_question(
             user_id=user.tenant_id, model=model, meter=meter,
             shelf=shelf, preset=preset,
         )
-    with allow_external_tools(external):
+    with allow_external_tools(external), use_exam_cards(exam_cards):
         result = await _on_own_key(request, user, own_key, work)
     answer, sources, tool_calls = result.answer, result.sources, result.tool_calls
     # Read off the run, not the final text: the agent's tool loop resends the
@@ -1081,7 +1092,7 @@ async def run_question(
     # can show why.
     safety = None
     v_out = await _guard_output(
-        guard, question, answer, sources, result.graph_context, guard_ctx.corpus,
+        guard, asked, answer, sources, result.graph_context, guard_ctx.corpus,
         cited=citations.cited, cfg=container.settings.safety,
     )
     if (
@@ -1094,7 +1105,7 @@ async def run_question(
         # `agent/review/repair.py`. The correction is billed like the answer.
         spent_in, spent_out = meter.totals
         answer, sources, citations, outcome, safety = await _answer_ungrounded(
-            container, guard, question, answer, sources, result, citations, v_out,
+            container, guard, asked, answer, sources, result, citations, v_out,
             guard_ctx, model, meter,
         )
         if own_key is None:
@@ -1141,6 +1152,40 @@ def live_tracer(container: Container, pipeline: str, owner: str) -> Tracer:
     )
 
 
+def study_request(
+    command: str, typed: str, options: dict | None, shelf_preset: str | None,
+) -> tuple[str, str, str, str]:
+    """A study command as (instructions for the agent, the short request the
+    checks read, what the transcript shows, the preset it runs with)."""
+    from graphrag import study
+
+    rest = study.strip_command(command, typed)
+    topic, opts = study.split_options(command, rest)
+    opts.update(options or {})
+    return (
+        study.command_text(command, topic, opts),
+        study.focus_text(command, topic),
+        study.display_text(command, rest),
+        study.command_preset(command, shelf_preset),
+    )
+
+
+async def shelf_exam_cards(db, user: AuthUser, slug: str) -> list[dict]:
+    """The shelf's past-paper cards, for the exam preset. [] when none, or
+    when they cannot be read (the tool then says there are none)."""
+    from graphrag.exams.store import load_cards
+
+    try:
+        owner = uuid.UUID(str(user.user_id))
+    except (ValueError, TypeError):
+        return []
+    try:
+        return await load_cards(db, owner, slug)
+    except Exception as exc:
+        log.warning("exam_cards_unavailable", error=str(exc)[:200])
+        return []
+
+
 @router.post("/query", response_model=QueryResponse | None)
 async def query(
     req: QueryRequest,
@@ -1156,6 +1201,12 @@ async def query(
     # seeds itself from it, so a request that names one has had the user change
     # it deliberately for this question.
     preset = req.preset or shelf.preset
+    question, focus, shown = req.question, None, req.question
+    if req.command:
+        question, focus, shown, preset = study_request(
+            req.command, req.question, req.options, shelf.preset
+        )
+    cards = await shelf_exam_cards(db, user, shelf.slug) if preset == "exam" else None
     stream = req.stream if req.stream is not None else container.settings.api.stream
     chosen = await choose_model(request, container, user, req.model)
     model, model_name = chosen.model, chosen.name
@@ -1163,16 +1214,19 @@ async def query(
     external = await outside_tools(container, db, user, shelf)
 
     def ask(**meta) -> Awaitable[Answered]:
+        if req.command:
+            meta["command"] = req.command
         return run_question(
             request=request, container=container, service=service, user=user,
-            question=req.question, style=req.style, preset=preset, shelf=shelf.slug,
+            question=question, style=req.style, preset=preset, shelf=shelf.slug,
             thread_id=req.thread_id, model=model, model_name=model_name, meta=meta,
             guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
+            focus=focus, exam_cards=cards,
         )
 
     if not stream:
         done = await ask(stream=False)
-        await _save_turn(db, thread_id, req.question, done.answer, done.sources, model_name)
+        await _save_turn(db, thread_id, shown, done.answer, done.sources, model_name)
         return _response(done.answer, done.sources, done.tool_calls, done.safety, done.cited)
 
     # Streamed: the same run, with its steps and drafts relayed as they happen
@@ -1188,7 +1242,7 @@ async def query(
         done = await ask(stream=True)
         # Only the text that cleared the guard is kept. The drafts the reader
         # watched being written are never stored.
-        await _save_turn(db, thread_id, req.question, done.answer, done.sources, model_name)
+        await _save_turn(db, thread_id, shown, done.answer, done.sources, model_name)
         return LiveFinal(
             answer=done.answer,
             sources=done.source_payload(),

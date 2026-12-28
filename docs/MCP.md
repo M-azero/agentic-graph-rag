@@ -30,6 +30,7 @@ as a web search, on shelves whose owners allow it. See
 | `search` | Passages matching a query → `{results: [{id, title, url, text}]}` | ChatGPT's search shape |
 | `fetch` | One passage in full, with its neighbours | ChatGPT's fetch shape |
 | `ask` | A cited answer from the documents, or a plain "not covered" | Counts as one message |
+| `study` | Study material written by this server: quiz, test, flashcards, summary, explain, plan, and for past exam papers exam, predict, mock | Counts as one message |
 | `list_documents` | Documents on a shelf and their status | |
 | `ingest_status` | Progress of an import | |
 | `usage` | Allowances and what has been used | |
@@ -51,7 +52,7 @@ it in.
 
 | Prompt | Title | Arguments (all optional unless marked) |
 | --- | --- | --- |
-| `quiz` | Quiz me | `topic`, `questions` (8, up to 30), `difficulty`, `shelf` |
+| `quiz` | Quiz me | `topic`, `questions` (8, up to 30), `difficulty`, `format`, `shelf` |
 | `flashcards` | Make flashcards | `topic`, `count` (15, up to 50), `shelf` |
 | `summary` | Summarize for study | `document`, `length` (short, medium, long), `shelf` |
 | `study_plan` | Study plan | `days` (7), `goal`, `minutes` (30), `shelf` |
@@ -61,9 +62,17 @@ Arguments are listed in order. Claude Code takes them by position, so
 `/mcp__rag__quiz photosynthesis 5 hard` asks five hard questions on the default
 shelf. Without a `shelf`, the default shelf is used.
 
-The quiz asks one question at a time and scores you at the end. Flashcards come
-as a table and as `front;back` lines for Anki or Quizlet. A summary can be saved
-back to the shelf with `add_text` when the connection may add documents.
+The quiz asks one question at a time and scores you at the end. Its `format` is
+one of mcq, truefalse, fill, matching, ordering, short, long, calc, case or
+mistake; without one the questions mix formats. Flashcards come as a table and
+as `front;back` lines for Anki or Quizlet. A summary can be saved back to the
+shelf with `add_text` when the connection may add documents.
+
+The `study` tool is the other way round: this server writes the material, with
+the same instructions the web chat's "/" commands use, and the app shows it.
+It is the one to use for past exam papers: on a shelf in exam mode, `exam`
+reports each lecturer's pattern, `predict` gives the likely questions with
+reasons and a confidence, and `mock` writes a new paper in a lecturer's style.
 
 Getting a prompt does no work on the server: no search, no model call. The
 app's model does the searching and writing, so a quiz written by someone's own

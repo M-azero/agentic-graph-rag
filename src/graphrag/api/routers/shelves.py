@@ -17,7 +17,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import delete, func, select
 
 from graphrag.agent.presets import canonical_preset, preset_options
@@ -202,13 +202,86 @@ async def create_shelf(
             user_id=owner,
             name=name[:80],
             slug=await unique_slug(s, owner, name),
-            preset=str(canonical_preset(payload.preset)),
+            preset=_starting_preset(payload.preset, name),
             is_default=False,
         )
         s.add(shelf)
         await s.flush()
         log.info("shelf_created", user=str(owner), slug=shelf.slug)
         return _shape(shelf)
+
+
+def _starting_preset(asked: str | None, name: str) -> str:
+    """The preset a new shelf opens with. A shelf named like a set of past
+    papers ("Exams", "Past papers", "Midterm", "امتحانات") starts in exam mode
+    unless another job was picked for it; "general" is the neutral default,
+    not a choice."""
+    from graphrag.exams.store import looks_like_exams
+
+    preset = str(canonical_preset(asked))
+    if preset == "general" and looks_like_exams(name):
+        return "exam"
+    return preset
+
+
+# Shelves whose papers are being read now, so a second click does not read
+# the same files again alongside the first.
+_READING: set[tuple[str, str]] = set()
+
+
+@router.post("/{shelf_id}/read-papers", status_code=202)
+async def read_papers(
+    shelf_id: str,
+    background: BackgroundTasks,
+    user: AuthUser = Depends(get_current_user),
+    db=Depends(get_db),
+    container: Container = Depends(get_container),
+) -> dict:
+    """Read the shelf's past exam papers that have not been read yet, in the
+    background. Papers uploaded to an exam shelf are read as they arrive; this
+    is for those added before the shelf became one. Returns how many files
+    will be looked at."""
+    from graphrag.db.models import ExamPaper
+    from graphrag.exams.store import is_exam_shelf, read_shelf
+
+    owner = _require_account(user)
+    _require_db(db)
+    if shelf_id == "default":
+        shelf_id = str((await ensure_default(db, owner)).id)
+    async with session_scope(db) as s:
+        shelf = await _owned(s, shelf_id, owner)
+        if not is_exam_shelf(shelf.preset, shelf.name):
+            # Each file read is a model call: only where the papers are used.
+            raise HTTPException(
+                status_code=400, detail="Switch this shelf to Exam prep mode first."
+            )
+        slug, key = shelf.slug, shelf.id
+        on_shelf = (
+            File.shelf_id == key
+            if not shelf.is_default
+            else (File.shelf_id == key) | File.shelf_id.is_(None)
+        )
+        waiting = (
+            await s.execute(
+                select(func.count()).select_from(File).where(
+                    File.user_id == owner, File.status == "ingested", on_shelf,
+                    ~File.id.in_(select(ExamPaper.file_id)),
+                )
+            )
+        ).scalar_one()
+    job = (str(owner), slug)
+    if waiting and job not in _READING:
+        _READING.add(job)
+
+        async def run() -> None:
+            try:
+                read = await read_shelf(container, db, owner, slug)
+                log.info("exam_papers_read", user=str(owner), slug=slug, papers=read)
+            finally:
+                _READING.discard(job)
+
+        background.add_task(run)
+    return {"files": waiting}
 
 
 @router.patch("/{shelf_id}", response_model=ShelfInfo)

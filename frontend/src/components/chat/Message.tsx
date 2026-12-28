@@ -7,6 +7,7 @@ import { stations } from "../../lib/run";
 import { Markdown } from "./Markdown";
 import { RunStrip } from "./RunStrip";
 import { Sources } from "./Sources";
+import { AnswerBody } from "./StudyViews";
 
 export interface Turn {
   role: "user" | "assistant";
@@ -27,6 +28,9 @@ export interface Turn {
   traceId?: string | null;
   /** The draft the guard withdrew, kept just long enough to leave visibly. */
   withdrawn?: string;
+  /** Written by the page itself (a "/" command's reply), never by the model
+   *  and never saved. */
+  local?: boolean;
 }
 
 export function Message({ turn }: { turn: Turn }) {
@@ -78,7 +82,13 @@ export function Message({ turn }: { turn: Turn }) {
           aria-live={turn.live ? "off" : "polite"}
           aria-busy={turn.live || undefined}
         >
-          <Markdown>{turn.content}</Markdown>
+          {turn.local ? (
+            <div className="text-muted">
+              <Markdown>{turn.content}</Markdown>
+            </div>
+          ) : (
+            <AnswerBody content={turn.content} live={turn.live} />
+          )}
         </div>
       )}
 

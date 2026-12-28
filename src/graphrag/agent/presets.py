@@ -1,4 +1,4 @@
-"""Job presets: eleven working methods, authored as Markdown in `prompts/`.
+"""Job presets: twelve working methods, authored as Markdown in `prompts/`.
 
 A shelf of tax rulings and a shelf of lecture notes need the same retrieval and
 completely different *handling* — one wants figures quoted to the digit with
@@ -48,6 +48,7 @@ from graphrag.core.types import AnswerPreset, AnswerStyle
 _ORDER: tuple[AnswerPreset, ...] = (
     AnswerPreset.GENERAL,
     AnswerPreset.STUDY,
+    AnswerPreset.EXAM,
     AnswerPreset.RESEARCH,
     AnswerPreset.FINANCE,
     AnswerPreset.LEGAL,

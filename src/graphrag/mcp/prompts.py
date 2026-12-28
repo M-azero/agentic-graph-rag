@@ -90,8 +90,17 @@ def _subject(topic: object, fallback: str) -> str:
 
 
 def quiz_text(topic: object = "", shelf: object = "", questions: object = "",
-              difficulty: object = "") -> str:
+              difficulty: object = "", format: object = "") -> str:
+    from graphrag.study import MIXED, QUIZ_FORMATS, quiz_format
+
     n = _count(questions, 8, 1, 30)
+    fmt = quiz_format(format)
+    kinds = (
+        "mixed formats, changing from question to question: "
+        + "; ".join(f"{name.lower()} ({how})" for name, how in QUIZ_FORMATS.values())
+        if fmt == MIXED else
+        f"all {QUIZ_FORMATS[fmt][0].lower()}: {QUIZ_FORMATS[fmt][1]}"
+    )
     level = _arg(difficulty, 10).lower()
     level = level if level in _DIFFICULTY else "mixed"
     subject = _subject(topic, "the main ideas in my documents")
@@ -108,10 +117,9 @@ Quiz me on {subject}.
 {_rules(shelf)}
 
 {gather}
-2. Write {n} questions, {level} difficulty: mostly multiple choice with four \
-options, a few short answer. Each question and its answer must come from a \
-passage you read. Wrong options should be plausible, but clearly wrong according \
-to my documents.
+2. Write {n} questions, {level} difficulty, in {kinds}. Each question and its \
+answer must come from a passage you read. Wrong options should be plausible, but \
+clearly wrong according to my documents.
 3. Ask one question at a time. Wait for my answer, say whether I was right, \
 explain in a sentence or two with the document's name, then ask the next.
 4. At the end, give my score and list what I missed, each with the document to \
@@ -230,11 +238,16 @@ def register_prompts(server) -> list[tuple[str, str]]:
             str, Field(description="How many questions (default 8, up to 30).")
         ] = "",
         difficulty: Annotated[str, Field(description="easy, medium, hard or mixed.")] = "",
+        format: Annotated[
+            str,
+            Field(description="mcq, truefalse, fill, matching, ordering, short, long, calc, "
+                              "case, mistake or mixed (default)."),
+        ] = "",
         shelf: Shelf = "",
     ) -> str:
         """A quiz from your documents, one question at a time, with your score and
         what to reread at the end."""
-        return quiz_text(topic, shelf, questions, difficulty)
+        return quiz_text(topic, shelf, questions, difficulty, format)
 
     @prompt("flashcards", "Make flashcards")
     def flashcards(

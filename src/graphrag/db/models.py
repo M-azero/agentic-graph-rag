@@ -20,6 +20,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -478,6 +479,37 @@ class UserLLMKey(Base):
     last_error: Mapped[str | None] = mapped_column(String(300))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
+
+
+# --- exam mode -----------------------------------------------------------------
+
+class ExamPaper(Base):
+    """One past exam paper, read into a card (see `graphrag/exams`).
+
+    One row per file on an exam shelf. A file that turned out not to be an
+    exam paper keeps a row with `is_exam` false, so it is not read again.
+    Goes with its file (and so with the account): ON DELETE CASCADE.
+    """
+
+    __tablename__ = "exam_papers"
+
+    file_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("files.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_exam: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    course: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    lecturer: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    year: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    term: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    kind: Mapped[str] = mapped_column(String(12), nullable=False, default="")
+    total_marks: Mapped[float | None] = mapped_column(Float)
+    duration: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    # [{number, gist, format, topic, marks}], at most 60.
+    questions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    read_at: Mapped[datetime] = _now()
 
 
 # --- connected AI apps (MCP over OAuth) --------------------------------------

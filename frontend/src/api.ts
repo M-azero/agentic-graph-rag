@@ -431,6 +431,10 @@ export const shelves = {
       `/shelves/${id}`,
       { method: "DELETE" },
     ),
+  // Exam shelves: read the past papers added before the shelf was one. Runs
+  // in the background; `files` is how many will be looked at.
+  readPapers: (id: string) =>
+    request<{ files: number }>(`/shelves/${id}/read-papers`, { method: "POST" }),
 };
 
 // -- documents ----------------------------------------------------------------
@@ -714,6 +718,9 @@ export async function askLive(
     thread_id: string;
     model?: string;
     shelf_id?: string | null;
+    /** A study command (quiz, flashcards, mock...): the server writes the
+     *  instructions, and `question` is what was typed. */
+    command?: string;
   },
   handlers: LiveHandlers,
   signal?: AbortSignal,
@@ -731,6 +738,7 @@ export async function askLive(
       // Only read for the first turn of a new conversation — after that the
       // thread's own shelf wins, so a stale picker can't redirect a question.
       ...(body.shelf_id ? { shelf_id: body.shelf_id } : {}),
+      ...(body.command ? { command: body.command } : {}),
     }),
     signal,
   });
