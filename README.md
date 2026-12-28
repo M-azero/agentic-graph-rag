@@ -19,6 +19,18 @@ ChatGPT and Gemini.
 
 What changed in the last two months, one entry per change, newest first.
 
+- **28 Dec 2026 · A quicker site, and deploys in minutes instead of half an hour**
+  ([#33](https://github.com/M-azero/agentic-graph-rag/pull/33))\
+  The site stalled now and then while the server looked idle. Redis ran under
+  a limit of half a CPU, each health check counted against that limit, and the
+  API waits on Redis inside requests: a plain read took up to 0.7 seconds.
+  Redis now gets a full CPU, and health checks run every 30 seconds instead of
+  10 (every 2 while a service starts, so deploys don't wait longer). Deploys
+  also reinstalled every Python library on the server, about twenty minutes of
+  its CPU each time with the live site slowed throughout; the API image now
+  keeps the libraries in a layer that stays cached until the dependency list
+  changes. In the chat, earlier messages no longer re-render on every keystroke.
+
 - **28 Dec 2026 · Answers that run out of searches still answer**
   ([#32](https://github.com/M-azero/agentic-graph-rag/pull/32))\
   A long study request could use every search an answer is allowed and end on

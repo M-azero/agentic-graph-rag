@@ -15,10 +15,6 @@ WORKDIR /app
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Dependencies first for better layer caching.
-COPY pyproject.toml README.md ./
-COPY src ./src
-
 # `[extras]` ships the API embedders/rerankers (Cohere, Voyage) the cloud
 # profiles select — without them those profiles cannot embed or rerank at all.
 # They're small. What stays opt-in is `[local-models]` (torch, ~3.9 GB of it
@@ -26,7 +22,15 @@ COPY src ./src
 # --build-arg EXTRAS='[extras,local-models]' if you want the in-process
 # embedder/cross-encoder; the `local` profile serves both roles from Ollama.
 ARG EXTRAS="[extras]"
-RUN pip install ".${EXTRAS}"
+
+# The libraries first, read from pyproject.toml alone, so this layer and the
+# venv the runtime copies from it are reused until the dependency list itself
+# changes. This file used to copy the source first, so every deploy reinstalled
+# every library and re-copied the whole venv: about twenty minutes of the
+# production host's CPU per deploy, with the live site slowed all that time.
+COPY pyproject.toml docker/deps_from_pyproject.py ./
+RUN python deps_from_pyproject.py pyproject.toml "${EXTRAS}" > /tmp/requirements.txt \
+    && pip install -r /tmp/requirements.txt
 
 # llmlens observability SDK (integrated feature). Tiny — its only dependency is
 # httpx, already installed — so it ships by default and `observability.enabled:
@@ -39,6 +43,13 @@ ARG WITH_LLMLENS=1
 # above — hatchling 1.32 rejects that path outright, file present or not.
 COPY integrations/llmlens/sdk /tmp/llmlens-sdk
 RUN if [ "$WITH_LLMLENS" = "1" ]; then pip install /tmp/llmlens-sdk; fi
+
+# The package itself, as a wheel the runtime installs over the venv. Built here
+# rather than into /opt/venv so that a code change, the usual deploy, rebuilds
+# only this small step and leaves the venv layer above cached.
+COPY README.md ./
+COPY src ./src
+RUN pip wheel --no-deps --wheel-dir /wheels .
 
 
 FROM python:3.11-slim AS runtime
@@ -56,6 +67,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /wheels /tmp/wheels
+RUN pip install --no-cache-dir --no-deps /tmp/wheels/*.whl && rm -rf /tmp/wheels
 
 WORKDIR /app
 COPY pyproject.toml README.md alembic.ini ./
