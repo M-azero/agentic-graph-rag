@@ -25,6 +25,7 @@ import {
   followIngest,
   ingestStatus,
   listFiles,
+  shelves as shelvesApi,
   uploadFile,
   type DrivePickerConfig,
   type IngestJob,
@@ -82,12 +83,16 @@ export function DocumentsPanel({
   shelfId,
   shelfName,
   onChanged,
+  examMode,
   className,
 }: {
   onClose: () => void;
   /** Which shelf's documents to show and upload into. Null is the default shelf. */
   shelfId: string | null;
   shelfName: string;
+  /** An exam shelf: past papers are read for their lecturer, year and
+   *  questions as they are added. */
+  examMode?: boolean;
   /** Fires after an upload finishes or a document is deleted, so the shelf
    *  picker's per-shelf counts stay honest. */
   onChanged?: () => void;
@@ -404,6 +409,7 @@ export function DocumentsPanel({
             {driveBusy || "Add from Google Drive"}
           </Button>
         )}
+        {examMode && <ExamNote shelfId={shelfId} hasFiles={files.length > 0} />}
         <input
           ref={inputRef}
           type="file"
@@ -592,5 +598,53 @@ function FileRow({ file, onDelete }: { file: StoredFile; onDelete: () => void })
         <Trash2 className="h-3.5 w-3.5" />
       </button>
     </li>
+  );
+}
+
+/** On an exam shelf: what happens to the papers, and a way to read the ones
+ *  added before the shelf was in exam mode. */
+function ExamNote({ shelfId, hasFiles }: { shelfId: string | null; hasFiles: boolean }) {
+  const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
+  const [message, setMessage] = useState("");
+
+  async function read() {
+    setState("busy");
+    try {
+      const { files } = await shelvesApi.readPapers(shelfId ?? "default");
+      setMessage(
+        files === 0
+          ? "Every paper here has been read."
+          : `Reading ${files} ${files === 1 ? "file" : "files"}. This takes a minute or two.`,
+      );
+      setState("done");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not start reading the papers.");
+      setState("error");
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-line/15 px-3 py-2.5 text-xs text-muted">
+      <p>
+        <span className="font-medium text-body">Exam mode.</span> Past papers added here are read
+        for their lecturer, year and questions. Then ask <span className="font-mono">/exam</span>,{" "}
+        <span className="font-mono">/predict</span> or <span className="font-mono">/mock</span>.
+      </p>
+      {hasFiles && state !== "done" && (
+        <button
+          type="button"
+          onClick={() => void read()}
+          disabled={state === "busy"}
+          className="mt-1.5 font-medium text-body underline-offset-2 hover:text-strong hover:underline disabled:opacity-50"
+        >
+          {state === "busy" ? "Starting…" : "Read papers added earlier"}
+        </button>
+      )}
+      {message && (
+        <p role="status" className={clsx("mt-1.5", state === "error" && "text-danger")}>
+          {message}
+        </p>
+      )}
+    </div>
   );
 }

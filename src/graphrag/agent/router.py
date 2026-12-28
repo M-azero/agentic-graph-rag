@@ -90,8 +90,9 @@ Classify the LAST user message, using the conversation for context:
 - "documents": anything the documents might answer or that is about them: a
   question on their content, a request to summarise or explain them, a
   question about the files themselves ("what are these files about?", typos
-  and all), or a follow-up on an earlier answer ("explain that more simply",
-  "and the second one?", "make it a table", "translate that").
+  and all), a follow-up on an earlier answer ("explain that more simply",
+  "and the second one?", "make it a table", "translate that"), or answers to
+  a quiz or test from earlier in the conversation ("1B, 2 True, 3 osmosis").
   The description names only some of what the documents contain. A question
   about a particular person, product, company, place, event, policy, rule,
   deadline, course item or term belongs here even when the description does
@@ -111,7 +112,9 @@ Reply with ONE JSON object and nothing else:
  "reply": "for chat and out_of_scope only; otherwise an empty string"}
 
 For "standalone", resolve words like it, that and the second one from the
-conversation, fix obvious typos, and keep the user's language.
+conversation, fix obvious typos, and keep the user's language. For answers to
+an earlier quiz or test, write "Mark my answers to the quiz from my documents
+on <its topic>: <the answers as given>".
 
 How to write "reply":
 - In the user's language. Warm and natural, at most three short sentences.

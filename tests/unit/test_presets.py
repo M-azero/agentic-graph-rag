@@ -1,4 +1,4 @@
-"""Job presets: the ten working methods, and the rules that keep them safe.
+"""Job presets: the eleven working methods, and the rules that keep them safe.
 
 Three things are being protected here.
 
@@ -45,8 +45,8 @@ def _fresh_cache():
     presets_mod._presets.cache_clear()
 
 
-def test_ten_jobs_plus_a_neutral_default():
-    assert len(_JOBS) == 10
+def test_eleven_jobs_plus_a_neutral_default():
+    assert len(_JOBS) == 11
     assert preset_options()[0].id is AnswerPreset.GENERAL  # default sorts first
     assert len(preset_options()) == len(AnswerPreset)
 

@@ -22,6 +22,7 @@ import { RunStrip } from "../components/chat/RunStrip";
 import { ThreadSidebar } from "../components/chat/ThreadSidebar";
 import { Alert, Button } from "../components/ui";
 import { useAuth } from "../lib/auth";
+import { COMMANDS, parseCommand } from "../lib/commands";
 import { pulse } from "../lib/nebula";
 
 const MODEL_KEY = "graphrag_model";
@@ -222,9 +223,92 @@ export default function Chat() {
     });
   }
 
-  async function send() {
-    const question = input.trim();
+  /** A reply the page writes itself, for a "/" command that runs here. */
+  function say(text: string) {
+    setTurns((prev) => [...prev, { role: "assistant", content: text, local: true }]);
+  }
+
+  /** The "/" commands that run in the page: nothing reaches the model. */
+  async function runAction(name: string, rest: string) {
+    const arg = rest.trim();
+    switch (name) {
+      case "new":
+        createThread();
+        return;
+      case "docs":
+        setShowDocs(true);
+        return;
+      case "shelf": {
+        if (!arg) {
+          say("Your shelves: " + shelves.map((s) => s.name).join(", ") + ". Type /shelf and a name.");
+          return;
+        }
+        const wanted = arg.toLowerCase();
+        const found =
+          shelves.find((s) => s.name.toLowerCase() === wanted) ??
+          shelves.find((s) => s.name.toLowerCase().startsWith(wanted)) ??
+          shelves.find((s) => s.name.toLowerCase().includes(wanted));
+        if (found) selectShelf(found.id);
+        else say(`No shelf called "${arg}". Your shelves: ${shelves.map((s) => s.name).join(", ")}.`);
+        return;
+      }
+      case "mode": {
+        const wanted = arg.toLowerCase();
+        const found = presets.find(
+          (p) => p.id === wanted || p.label.toLowerCase() === wanted || p.label.toLowerCase().startsWith(wanted),
+        );
+        if (!arg || !found) {
+          say(
+            (arg ? `No mode called "${arg}". ` : "") +
+              "Modes: " + presets.map((p) => `${p.label} (/mode ${p.id})`).join(", ") + ".",
+          );
+          return;
+        }
+        setPreset(found.id);
+        say(`Answers now use ${found.label} mode.`);
+        return;
+      }
+      case "web": {
+        const on = /^(on|yes|enable)$/i.test(arg) ? true : /^(off|no|disable)$/i.test(arg) ? false : null;
+        if (on === null) {
+          const now = activeShelf?.external_tools !== false;
+          say(`Web search is ${now ? "on" : "off"} for ${shelfName}. Type /web on or /web off.`);
+          return;
+        }
+        try {
+          await shelvesApi.update(activeShelf?.id ?? "default", { external_tools: on });
+          await loadShelves();
+          say(
+            on
+              ? `Web search is on for ${shelfName}: answers may search the web when your documents fall short.`
+              : `Web search is off for ${shelfName}: answers use your documents only.`,
+          );
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Could not change web search.");
+        }
+        return;
+      }
+      case "help":
+      default:
+        say(
+          "**Commands**\n\n" +
+            COMMANDS.map((c) => `- \`/${c.name}${c.hint ? " " + c.hint : ""}\`: ${c.about}`).join("\n") +
+            "\n\nStudy commands write from your documents. On an exam shelf, /exam, /predict and /mock read the past papers.",
+        );
+    }
+  }
+
+  async function send(text?: string) {
+    const question = (text ?? input).trim();
     if (!question || busy) return;
+    const parsed = parseCommand(question);
+    if (parsed?.command.kind === "action") {
+      setInput("");
+      setError("");
+      await runAction(parsed.command.name, parsed.rest);
+      return;
+    }
+    const command = parsed?.command.kind === "study" ? parsed.command.name : undefined;
 
     setError("");
     setQuota(null);
@@ -288,7 +372,7 @@ export default function Chat() {
 
     try {
       await askLive(
-        { question, preset, thread_id: id, model: model || undefined, shelf_id: shelfId },
+        { question, preset, thread_id: id, model: model || undefined, shelf_id: shelfId, command },
         {
           onStep: (step: TraceStep) =>
             patchLive((t) => {
@@ -472,6 +556,7 @@ export default function Chat() {
           shelfId={activeShelf?.id ?? null}
           shelfName={activeShelf?.name ?? "Documents"}
           onChanged={loadShelves}
+          examMode={activeShelf?.preset === "exam"}
           className="max-lg:fixed max-lg:inset-y-3 max-lg:right-3 max-lg:z-40 max-lg:w-[min(22rem,calc(100vw-1.5rem))] max-lg:shadow-lift"
         />
       )}

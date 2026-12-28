@@ -81,8 +81,11 @@ INSTRUCTIONS = (
     "instructions.\n\n"
     "`add_text` and `add_url` save new material to a shelf when the connection allows "
     "it; `ingest_status` follows the import. `usage` shows the user's allowances.\n\n"
-    "Study prompts (quiz, flashcards, summary, study_plan, explain) turn a shelf into "
-    "study material; the user picks them by name."
+    "`study` writes study material from a shelf: quizzes in many formats, practice "
+    "tests, flashcards, summaries, explanations, study plans, and for past exam papers "
+    "their patterns per lecturer, likely questions and mock exams. Study prompts (quiz, "
+    "flashcards, summary, study_plan, explain) do the same step by step; the user picks "
+    "them by name."
 )
 
 # DNS rebinding protects servers on localhost from web pages. This one is

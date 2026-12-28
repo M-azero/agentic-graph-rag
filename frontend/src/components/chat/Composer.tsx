@@ -1,7 +1,9 @@
+import clsx from "clsx";
 import { ArrowUp, Square } from "lucide-react";
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import type { ModelOption, PresetOption } from "../../api";
+import { matching, parseCommand, type SlashCommand } from "../../lib/commands";
 
 const MAX_HEIGHT = 220;
 
@@ -33,7 +35,9 @@ export function Composer({
 }: {
   value: string;
   onChange: (v: string) => void;
-  onSend: () => void;
+  /** Sends what is in the box, or `text` when given (a command picked from
+   *  the "/" menu that needs nothing after it). */
+  onSend: (text?: string) => void;
   onStop: () => void;
   busy: boolean;
   // The job the assistant is doing — study, finance, legal… The list comes
@@ -48,6 +52,23 @@ export function Composer({
   disabled?: boolean;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
+  // The "/" menu: open while a command name is being typed.
+  const [active, setActive] = useState(0);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const options = matching(value);
+  const menuOpen = !!options && options.length > 0 && dismissed !== value && !disabled;
+  const typed = menuOpen ? null : parseCommand(value);
+
+  useEffect(() => setActive(0), [value]);
+
+  function pick(command: SlashCommand) {
+    if (command.hint) {
+      onChange(`/${command.name} `);
+      ref.current?.focus();
+    } else {
+      onSend(`/${command.name}`);
+    }
+  }
 
   // Grow with the text, up to a point, then scroll — a fixed single line hides
   // what you typed, and unbounded growth eats the conversation.
@@ -65,6 +86,24 @@ export function Composer({
   }, [busy]);
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (menuOpen && options) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        setActive((i) => (i + step + options.length) % options.length);
+        return;
+      }
+      if ((event.key === "Enter" || event.key === "Tab") && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        pick(options[Math.min(active, options.length - 1)]);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDismissed(value);
+        return;
+      }
+    }
     // Enter sends, Shift+Enter breaks the line. Not while composing (IME).
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -75,7 +114,39 @@ export function Composer({
   const description = presets.find((p) => p.id === preset)?.description;
 
   return (
-    <div className="plate p-1.5 transition-[border-color] duration-200 focus-within:border-line/30">
+    <div className="plate relative p-1.5 transition-[border-color] duration-200 focus-within:border-line/30">
+      {menuOpen && options && (
+        <ul
+          id="composer-commands"
+          role="listbox"
+          aria-label="Commands"
+          className="plate absolute inset-x-0 bottom-full z-20 mb-2 max-h-72 overflow-y-auto p-1 shadow-lift"
+        >
+          {options.map((c, i) => (
+            <li
+              key={c.name}
+              id={`composer-command-${c.name}`}
+              role="option"
+              aria-selected={i === active}
+              onMouseDown={(e) => {
+                e.preventDefault(); // keep the focus in the box
+                pick(c);
+              }}
+              onMouseEnter={() => setActive(i)}
+              className={clsx(
+                "flex cursor-pointer items-baseline gap-3 rounded-md px-3 py-2",
+                i === active ? "bg-line/[0.08]" : "",
+              )}
+            >
+              <span className="w-24 shrink-0 font-mono text-sm text-strong">/{c.name}</span>
+              <span className="min-w-0 truncate text-sm text-body">{c.about}</span>
+              {c.kind === "action" && (
+                <span className="ml-auto shrink-0 text-xs text-muted">here</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       <label htmlFor="composer" className="sr-only">
         Ask {shelfName}
       </label>
@@ -87,9 +158,22 @@ export function Composer({
         onKeyDown={onKeyDown}
         rows={1}
         disabled={disabled}
-        placeholder={`Ask ${shelfName} a question`}
+        placeholder={`Ask ${shelfName} a question, or type / for commands`}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={menuOpen}
+        aria-controls={menuOpen ? "composer-commands" : undefined}
+        aria-activedescendant={
+          menuOpen && options?.[active] ? `composer-command-${options[active].name}` : undefined
+        }
         className="block w-full resize-none bg-transparent px-3 pb-2 pt-2.5 text-base text-strong focus:outline-none disabled:opacity-60"
       />
+      {typed && (
+        <p className="px-3 pb-1 text-xs text-muted">
+          <span className="font-mono text-body">/{typed.command.name}</span> · {typed.command.about}
+          {typed.command.hint && !typed.rest && <> · type {typed.command.hint}</>}
+        </p>
+      )}
 
       <div className="flex items-center gap-1.5 px-1.5 pb-1">
         <select
@@ -136,7 +220,7 @@ export function Composer({
           ) : (
             <button
               type="button"
-              onClick={onSend}
+              onClick={() => onSend()}
               disabled={!value.trim() || disabled}
               aria-label="Send"
               className="flex h-8 w-8 items-center justify-center rounded-full bg-star text-star-ink transition-[opacity,transform] duration-150 ease-out active:scale-[0.96] disabled:opacity-25"
