@@ -56,11 +56,17 @@ services:
     deploy:
       resources:
         limits: { cpus: "${NEO4J_CPU_LIMIT:-2}", memory: "${NEO4J_MEM_LIMIT:-2560m}" }
+    # Every 30s once up, every 2s while starting (so startup and deploys still
+    # notice health at once). Each check is a `docker exec` whose cost lands in
+    # this container's CPU limit; at 10s, with five services, the checks alone
+    # used about a third of a CPU on a small host.
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 20
+      retries: 5
+      start_period: 120s
+      start_interval: 2s
 
   postgres:
     image: postgres:16-alpine
@@ -88,11 +94,13 @@ services:
     deploy:
       resources:
         limits: { cpus: "${POSTGRES_CPU_LIMIT:-1}", memory: "${POSTGRES_MEM_LIMIT:-1g}" }
-    healthcheck:
+    healthcheck:   # cadence: see neo4j
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-graphrag} -d ${POSTGRES_DB:-graphrag}"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 20
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
 
   redis:
     # Plain redis is enough now that durable agent memory lives in Postgres.
@@ -113,14 +121,19 @@ services:
     ports: ["127.0.0.1:6379:6379"]
     # No volume: everything here is derived state. Dropping the old redis-stack
     # volume also avoids an RDB the plain image cannot read.
+    # One CPU, not half: at 0.5 Redis spent about 15% of its time frozen by the
+    # limit even when idle, and the API waits on it in the request path, so a
+    # plain GET took up to 0.7s.
     deploy:
       resources:
-        limits: { cpus: "${REDIS_CPU_LIMIT:-0.5}", memory: "${REDIS_MEM_LIMIT:-384m}" }
-    healthcheck:
+        limits: { cpus: "${REDIS_CPU_LIMIT:-1}", memory: "${REDIS_MEM_LIMIT:-384m}" }
+    healthcheck:   # cadence: see neo4j
       test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
+      interval: 30s
       timeout: 3s
-      retries: 10
+      retries: 5
+      start_period: 30s
+      start_interval: 2s
 
   api:
     build: { context: ., dockerfile: docker/Dockerfile }
@@ -155,10 +168,11 @@ services:
         limits: { cpus: "${API_CPU_LIMIT:-3}", memory: "${API_MEM_LIMIT:-3g}" }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 10s
+      interval: 30s       # cadence: see neo4j
       timeout: 5s
-      retries: 30
+      retries: 10
       start_period: 60s   # first boot may download local models
+      start_interval: 2s
 
   # Opt-in: `docker compose --profile worker up`. Requires
   # GRAPHRAG_USE_WORKER=1 so the API dispatches to it, and a vector provider
