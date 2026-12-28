@@ -162,6 +162,19 @@ def _id_for(slug: str, chunk_id: str) -> str:
     return f"{slug or '~'}:{chunk_id}"
 
 
+async def forget_run(container, tenant_id: str, shelf: str | None, thread: str) -> None:
+    """Drop a throwaway run's memory (see `graphrag.agent.memory`)."""
+    from graphrag.agent.memory import forget, memory_key
+
+    if not container.settings.agent.memory:
+        return
+    try:
+        saver = container.checkpointer
+    except Exception:
+        return
+    await forget(saver, [memory_key(tenant_id, shelf, thread)])
+
+
 def _schedule(background: BackgroundTasks) -> None:
     """Run an in-process ingest after the tool returns, as FastAPI would after
     a response. A reference is kept so the task is not collected mid-run."""
@@ -322,15 +335,16 @@ class Tools:
             raise ToolError(_reason(exc)) from None
         guard_ctx = await guard_context(container, state.db, user, ref, None)
         external = await outside_tools(container, state.db, user, ref)
+        # Its own throwaway thread: the calling app keeps the conversation, and
+        # nothing asked here lands in a web chat. Forgotten once answered.
+        thread = f"mcp-{uuid.uuid4().hex[:12]}"
         try:
             done = await run_question(
                 request=self.request, container=container, service=state.query_service,
                 user=user, question=question[:4000],
                 style=style if style in _STYLES else "detailed",
                 preset=ref.preset, shelf=ref.slug,
-                # Its own throwaway thread: the calling app keeps the
-                # conversation, and nothing asked here lands in a web chat.
-                thread_id=f"mcp-{uuid.uuid4().hex[:12]}",
+                thread_id=thread,
                 model=chosen.model, model_name=chosen.name,
                 meta={"via": "mcp", "client": client_id[:64]},
                 guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
@@ -343,6 +357,8 @@ class Tools:
             if isinstance(exc, ByokProviderError):
                 raise ToolError(str(exc)) from None
             raise
+        finally:
+            await forget_run(container, user.tenant_id, ref.slug, thread)
         cited = done.cited
         from graphrag.agent.review.citations import source_key
 

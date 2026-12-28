@@ -35,6 +35,7 @@ from graphrag.api.schemas import (
     APIKeyInfo,
     APIKeyList,
     ChangePasswordRequest,
+    DeleteAccountRequest,
     EmailRequest,
     ForgotPasswordRequest,
     LimitsInfo,
@@ -269,6 +270,59 @@ async def change_password(
         raise _account_error(exc, 400) from None
     _set_session_cookie(response, token, container, request)
     return Acknowledged(message="Password changed. Signed out on every other device.")
+
+
+@router.post(
+    "/delete-account",
+    response_model=Acknowledged,
+    # A password check is a login attempt as far as guessing goes.
+    dependencies=[Depends(auth_throttle("login"))],
+)
+async def delete_account(
+    payload: DeleteAccountRequest,
+    request: Request,
+    response: Response,
+    user: AuthUser = Depends(get_current_user),
+    accounts: AccountService = Depends(get_accounts),
+    container: Container = Depends(get_container),
+    db=Depends(get_db),
+) -> Acknowledged:
+    """Delete your own account and everything in it, for good.
+
+    The same purge the admin console runs: documents, files, every shelf's
+    graph and search index, conversations and the assistant's memory of them,
+    keys, connected apps, usage — then the account row, whose cascades take
+    the rest. The password is asked again first (see `confirm_deletion`).
+    """
+    accounts = _require_accounts(accounts)
+    try:
+        await accounts.confirm_deletion(user.user_id, payload.password)
+    except AccountError as exc:
+        raise _account_error(exc, 409 if exc.code == "last_admin" else 400) from None
+
+    from graphrag.accounts.purge import purge_user
+    from graphrag.db.engine import session_scope
+    from graphrag.db.models import AuditLog
+
+    report = await purge_user(db, container, user.user_id)
+    if not report.rows_removed:
+        raise HTTPException(
+            status_code=500,
+            detail="Your account could not be deleted. Try again in a minute.",
+        )
+    # Who did what stays on record (with no personal data): the admin console
+    # shows a self-deletion next to the purges it ran itself.
+    try:
+        async with session_scope(db) as s:
+            s.add(AuditLog(
+                actor_user_id=None, action="user.self_delete", target_user_id=None,
+                detail={"purged_user": str(user.user_id), "errors": report.errors},
+            ))
+    except Exception as exc:  # the account is gone either way
+        log.warning("self_delete_audit_failed", error=str(exc))
+    log.info("account_self_deleted", user=str(user.user_id), errors=len(report.errors))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return Acknowledged(message="Your account and everything in it have been deleted.")
 
 
 # -- sessions -----------------------------------------------------------------

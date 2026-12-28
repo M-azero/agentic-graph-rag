@@ -25,6 +25,9 @@ const Pipeline = lazy(() => import("./routes/Pipeline"));
 // The consent page AI apps send people to. Signed-in, but outside the app
 // shell: it asks one question and should look like it.
 const Connect = lazy(() => import("./routes/Connect"));
+// Public, read before signing up (and by Google, checking the app's policy).
+const Privacy = lazy(() => import("./routes/Legal").then((m) => ({ default: m.Privacy })));
+const Terms = lazy(() => import("./routes/Legal").then((m) => ({ default: m.Terms })));
 
 function Loading() {
   return (
@@ -57,6 +60,22 @@ const router = createBrowserRouter([
   // The page before sign-in: what this is, how to reach us, where the code
   // lives. Public — a signed-in visitor sees "Open the app" instead.
   { path: "/", element: <Landing /> },
+  {
+    path: "/privacy",
+    element: (
+      <Suspense fallback={<Loading />}>
+        <Privacy />
+      </Suspense>
+    ),
+  },
+  {
+    path: "/terms",
+    element: (
+      <Suspense fallback={<Loading />}>
+        <Terms />
+      </Suspense>
+    ),
+  },
   { path: "/chat", element: app(<Chat />) },
   // The same component for both: the thread id is a route param, so opening a
   // conversation is a navigation rather than a state change — which makes the

@@ -1,9 +1,10 @@
 """Deleting a user, everywhere they exist.
 
-A user's data is spread across four stores — Postgres rows, a Neo4j corpus, a
-DuckDB file, and uploaded files on disk — and "delete my account" has to mean
-all of them. Each step is independent and best-effort: a Neo4j outage must not
-leave the account half-deleted with no way to finish, so failures are collected
+A user's data is spread across five stores — Postgres rows, a Neo4j corpus, a
+DuckDB file, uploaded files on disk, and the assistant's saved memory of their
+conversations — and "delete my account" has to mean all of them. Each step is
+independent and best-effort: a Neo4j outage must not leave the account
+half-deleted with no way to finish, so failures are collected
 and reported rather than aborting the rest.
 
 Postgres goes last. Its cascades are what make the account disappear, and while
@@ -32,6 +33,7 @@ class PurgeReport:
     graph_nodes: int = 0
     files_removed: int = 0
     vectors_removed: bool = False
+    memory_threads: int = 0
     rows_removed: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -41,6 +43,7 @@ class PurgeReport:
             "graph_nodes": self.graph_nodes,
             "files_removed": self.files_removed,
             "vectors_removed": self.vectors_removed,
+            "memory_threads": self.memory_threads,
             "rows_removed": self.rows_removed,
             "errors": self.errors,
         }
@@ -124,6 +127,19 @@ async def purge_user(db, container, user_id: str, *, keep_account: bool = False)
             )
             report.errors.append(f"vectors[{slug or 'default'}]: {exc}")
 
+    # The assistant's memory of every conversation on every shelf, throwaway
+    # runs included: the transcript rows below go with the account, but the
+    # checkpointer holds its own copy, keyed by shelf rather than by user.
+    try:
+        from graphrag.agent.memory import forget_prefixed, memory_prefix
+
+        report.memory_threads = await forget_prefixed(
+            _saver(container), db, [memory_prefix(tenant_id, slug) for slug in sorted(slugs)]
+        )
+    except Exception as exc:
+        log.warning("purge_memory_failed", tenant=tenant_id, error=str(exc))
+        report.errors.append(f"memory: {exc}")
+
     # Evict every cached shelf so a later request rebuilds from nothing.
     container.evict_tenant(tenant_id)
 
@@ -140,6 +156,18 @@ async def purge_user(db, container, user_id: str, *, keep_account: bool = False)
         kept_account=keep_account, errors=len(report.errors),
     )
     return report
+
+
+def _saver(container):
+    """The container's checkpointer, or None when memory is off or it cannot
+    be built (an unreachable backend must not stop the rest of the purge)."""
+    if not getattr(container.settings.agent, "memory", True):
+        return None
+    try:
+        return container.checkpointer
+    except Exception as exc:
+        log.warning("purge_memory_unavailable", error=str(exc))
+        return None
 
 
 def _drop_vector_store(container, tenant_id: str, shelf: str = "") -> bool:

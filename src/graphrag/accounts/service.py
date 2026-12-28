@@ -657,6 +657,34 @@ class AccountService:
         log.info("password_changed", user=str(user_id))
         return token
 
+    async def confirm_deletion(self, user_id: str, password: str) -> None:
+        """Check that a signed-in user may delete their own account.
+
+        The password is asked again because a session alone is not enough for
+        something this final: a borrowed laptop or a stolen cookie must not be
+        able to erase someone's documents. The last active admin is refused,
+        because nobody would be left who can run the admin console.
+        """
+        async with session_scope(self._factory) as s:
+            user = await self._by_id(s, user_id)
+            if user is None:
+                raise AccountError("This account no longer exists.", "no_account")
+            if not verify_password(user.password_hash, password):
+                raise AccountError("That is not your password.", "current_password_invalid")
+            if user.role == "admin":
+                admins = (
+                    await s.execute(
+                        select(func.count())
+                        .select_from(User)
+                        .where(User.role == "admin", User.status == "active")
+                    )
+                ).scalar_one()
+                if admins <= 1:
+                    raise AccountError(
+                        "You are the only admin. Make another account an admin first.",
+                        "last_admin",
+                    )
+
     # -- admin-driven account management --------------------------------------
     async def admin_create_user(self, email: str, role: str = "user") -> User:
         """Create an active account and email a code to set its password.
