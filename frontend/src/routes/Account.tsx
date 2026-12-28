@@ -190,8 +190,111 @@ export default function Account() {
         </div>
 
         <PasswordPanel onChanged={load} />
+
+        <DeleteAccountPanel />
+
+        <p className="px-1 text-sm text-muted">
+          How your data is handled:{" "}
+          <Link to="/privacy" className="underline decoration-line/30 underline-offset-[3px] hover:text-strong">
+            privacy policy
+          </Link>{" "}
+          and{" "}
+          <Link to="/terms" className="underline decoration-line/30 underline-offset-[3px] hover:text-strong">
+            terms
+          </Link>
+          .
+        </p>
       </div>
     </div>
+  );
+}
+
+/** Deleting the account, for good. Two steps (open, then confirm with the
+ *  password and a typed word), because there is no undo: the server erases
+ *  every store at once, and the nightly backups age out within a month. */
+function DeleteAccountPanel() {
+  const { me } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [word, setWord] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const ready = password.length > 0 && word.trim().toLowerCase() === "delete";
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!ready) return;
+    setError("");
+    setBusy(true);
+    try {
+      await auth.deleteAccount(password);
+      // The session is gone with the account: a full load lands on the home
+      // page signed out, with nothing cached from before.
+      window.location.assign("/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete your account.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Panel className="border-danger/25">
+      <PanelTitle hint="Erases your documents, shelves, conversations, keys, connected apps and usage, then the account itself. There is no undo.">
+        Delete account
+      </PanelTitle>
+      {!open ? (
+        <Button variant="danger" onClick={() => setOpen(true)}>
+          Delete my account…
+        </Button>
+      ) : (
+        <form onSubmit={submit} className="space-y-3">
+          <p className="text-sm text-body">
+            This deletes <strong className="text-strong">{me?.email}</strong> and everything in it. To confirm,
+            enter your password and type <strong className="text-strong">delete</strong>.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Password" htmlFor="del-password">
+              <Input
+                id="del-password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                required
+              />
+            </Field>
+            <Field label='Type "delete"' htmlFor="del-word">
+              <Input
+                id="del-word"
+                value={word}
+                onChange={(e) => setWord(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                required
+              />
+            </Field>
+          </div>
+          {error && <Alert>{error}</Alert>}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" variant="danger" loading={busy} disabled={!ready}>
+              Delete everything
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setOpen(false);
+                setPassword("");
+                setWord("");
+                setError("");
+              }}
+              disabled={busy}
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+    </Panel>
   );
 }
 

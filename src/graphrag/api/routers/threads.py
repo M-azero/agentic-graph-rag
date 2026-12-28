@@ -17,7 +17,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 
-from graphrag.api.deps import AuthUser, get_current_user, get_db
+from graphrag.api.deps import AuthUser, get_container, get_current_user, get_db
 from graphrag.api.schemas import (
     Acknowledged,
     MessageInfo,
@@ -28,7 +28,7 @@ from graphrag.api.schemas import (
     ThreadUpdate,
 )
 from graphrag.db.engine import session_scope
-from graphrag.db.models import Message, Thread
+from graphrag.db.models import Message, Shelf, Thread
 from graphrag.limits import LimitService, get_limits, reject_with
 from graphrag.limits.service import LimitBreach
 from graphrag.shelves import shelf_for_request
@@ -159,12 +159,38 @@ async def delete_thread(
     thread_id: str,
     user: AuthUser = Depends(get_current_user),
     db=Depends(get_db),
+    container=Depends(get_container),
 ) -> Acknowledged:
-    """Soft-delete the transcript and drop the agent's memory of it."""
+    """Delete a conversation for good: the transcript (its messages go with
+    the thread row) and the assistant's memory of it.
+
+    It used to be a soft delete that kept every message, which made "delete"
+    mean "hide". Nothing reads a deleted thread, and the message allowance is
+    a counter of its own, so deleting cannot hand back spent messages."""
+    owner = _user_uuid(user)
     async with session_scope(_require_db(db)) as s:
-        thread = await _owned(s, thread_id, _user_uuid(user))
-        thread.deleted_at = func.now()
+        thread = await _owned(s, thread_id, owner)
+        # The memory key is per shelf; a thread asked across several shelves
+        # (or one whose shelf has since gone) is covered by trying them all.
+        slugs = set(
+            (await s.execute(select(Shelf.slug).where(Shelf.user_id == owner))).scalars().all()
+        )
+        slugs.add("")
+        await s.delete(thread)
+    await _forget_thread(container, user, slugs, thread_id)
     return Acknowledged(message="Conversation deleted.")
+
+
+async def _forget_thread(container, user: AuthUser, slugs, thread_id: str) -> None:
+    from graphrag.agent.memory import forget, memory_key
+
+    if container is None or not container.settings.agent.memory:
+        return
+    try:
+        saver = container.checkpointer
+    except Exception:  # memory backend down: the transcript is gone regardless
+        return
+    await forget(saver, [memory_key(user.tenant_id, slug, thread_id) for slug in sorted(slugs)])
 
 
 @router.get("/{thread_id}/messages", response_model=ThreadMessages)

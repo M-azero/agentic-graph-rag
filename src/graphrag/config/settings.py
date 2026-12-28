@@ -652,6 +652,16 @@ class Secrets(BaseSettings):
     drive_api_key: str | None = Field(default=None, alias="GRAPHRAG_DRIVE_API_KEY")
     drive_app_id: str | None = Field(default=None, alias="GRAPHRAG_DRIVE_APP_ID")
 
+    # Who runs this site, for the privacy policy and terms pages (/privacy,
+    # /terms). Kept here, not in the code, so a public repository never names
+    # the operator. Every field is optional: the pages read sensibly without
+    # them, but set at least the contact email before publishing the policy.
+    legal_operator: str | None = Field(default=None, alias="GRAPHRAG_LEGAL_OPERATOR")
+    legal_contact_email: str | None = Field(default=None, alias="GRAPHRAG_LEGAL_CONTACT_EMAIL")
+    legal_country: str | None = Field(default=None, alias="GRAPHRAG_LEGAL_COUNTRY")
+    # The hosting company and where its servers are, e.g. "Contabo, Germany".
+    legal_hosting: str | None = Field(default=None, alias="GRAPHRAG_LEGAL_HOSTING")
+
     # Optional admin key: when set (and auth enabled), required to create users.
     admin_api_key: str | None = Field(default=None, alias="GRAPHRAG_ADMIN_KEY")
 

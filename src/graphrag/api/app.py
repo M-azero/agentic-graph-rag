@@ -528,6 +528,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         byok,
         health,
         ingest,
+        legal,
         query,
         search,
         shelves,
@@ -537,6 +538,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     )
 
     app.include_router(health.router)
+    app.include_router(legal.router)
     app.include_router(auth.router)
     app.include_router(byok.router)
     app.include_router(admin.router)
