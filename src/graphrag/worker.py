@@ -77,6 +77,10 @@ async def ingest_task(
     # Same stamp the in-process path applies. Without it a document ingested
     # off-process stays "uploaded" forever and the UI never shows it as ready.
     await finalize_file(ctx.get("db"), file_id, store.get(job_id))
+    # On an exam shelf, read the paper into its card (graphrag/exams).
+    from graphrag.exams.store import read_file
+
+    await read_file(container, ctx.get("db"), file_id)
 
 
 async def startup(ctx: dict) -> None:

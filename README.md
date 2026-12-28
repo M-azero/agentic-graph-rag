@@ -19,6 +19,35 @@ ChatGPT and Gemini.
 
 What changed in the last two months, one entry per change, newest first.
 
+- **28 Dec 2026 · Exam mode and "/" commands**
+  ([#31](https://github.com/M-azero/agentic-graph-rag/pull/31))\
+  Type "/" in the chat for commands: `/quiz`, `/test`, `/flashcards`, `/summary`,
+  `/explain` and `/plan` write study material from the shelf, and quick ones
+  switch shelf, mode or web search without leaving the box. Quizzes come in ten
+  formats (multiple choice, true or false, fill in the blank, matching, ordering,
+  short and long answer, problems, cases, find the mistake) and show as cards
+  with the answers hidden until you check them; flashcards flip and download for
+  Anki or Quizlet. A shelf named like "Exams" or "Past papers" starts in the new
+  exam mode: each past paper is read once for its lecturer, year and questions,
+  and `/exam`, `/predict` and `/mock` report each lecturer's pattern, the likely
+  questions with reasons, and a new paper in their style. Connected AI apps get
+  the same through a new `study` tool.
+- **28 Dec 2026 · Cheaper answers, and web search on by default**
+  ([#31](https://github.com/M-azero/agentic-graph-rag/pull/31))\
+  Earlier turns of a chat go to the model as question and answer only, so old
+  search results are no longer re-sent with every later answer, and a passage
+  already shown is named instead of sent again. Web search is a tool the agent
+  may use on every shelf when the documents fall short, still only for the
+  shelf's subject; owners can turn it off.
+- **28 Dec 2026 · Privacy, terms, and deleting your account**
+  ([#31](https://github.com/M-azero/agentic-graph-rag/pull/31))\
+  Privacy and terms pages, written from the server's real configuration, and
+  self-service account deletion. Deleting a chat or an account now also deletes
+  the assistant's saved memory of it.
+- **28 Dec 2026 · Plainer tools for ChatGPT**
+  ([#31](https://github.com/M-azero/agentic-graph-rag/pull/31))\
+  The MCP tool list uses the plain schemas and per-tool sign-in hints ChatGPT
+  expects, and sign-in discovery works on every path clients probe.
 - **27 Dec 2026 · Talks normally, stays on your documents**
   ([#30](https://github.com/M-azero/agentic-graph-rag/pull/30))\
   Greetings, thanks and follow-up questions get a natural reply instead of a
@@ -157,9 +186,17 @@ retrieval is a decision, not a fixed pipeline.
   from outside knowledge.
 - A relevance gate refuses questions the documents don't cover before the agent
   runs.
-- Four answer styles (concise, detailed, technical, ELI5) and ten job presets:
-  Study, Finance, Legal, Research, Medical, Code, Business, Writing, Teaching and
-  Summarize.
+- Four answer styles (concise, detailed, technical, ELI5) and eleven job
+  presets: Study, Exam prep, Finance, Legal, Research, Medical, Code, Business,
+  Writing, Teaching and Summarize.
+
+**Study tools**
+- "/" commands in the chat: quizzes in ten formats, practice tests with marks,
+  flashcards to flip or export for Anki and Quizlet, summaries, explanations and
+  study plans, all cited to the documents.
+- Exam mode for shelves of past papers: every paper is read for its lecturer,
+  year and questions, so the agent can show each lecturer's pattern, predict
+  likely questions with reasons, and write mock exams in their style.
 
 **Documents in, knowledge graph out**
 - PDF, Word, PowerPoint, Excel, CSV, JSON, HTML, plain text and images. Scanned
@@ -574,7 +611,7 @@ frontend/            React + Vite chat app: chat, documents, account, connect, p
 admin/               React + Vite admin console, served at /admin
 integrations/        Vendored guardrails service and llmlens platform
 configs/             YAML profiles: default, production, local, local-gemma, api
-prompts/             The ten job presets, one Markdown file each
+prompts/             The eleven job presets, one Markdown file each
 migrations/          Alembic migrations for the Postgres schema
 docker/              API and proxy images, Caddyfile
 scripts/             eval, preflight, reembed, deploy, private-name check, demo

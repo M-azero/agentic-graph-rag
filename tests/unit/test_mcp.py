@@ -194,10 +194,10 @@ def test_without_a_public_url_oauth_is_off_but_keys_work():
 def test_an_api_key_lists_the_tools_with_honest_hints(env):
     client, *_ = env
     tools = {t["name"]: t for t in _rpc(client, USER_KEY, "tools/list").json()["result"]["tools"]}
-    assert set(tools) == {"list_shelves", "search", "fetch", "ask", "list_documents",
+    assert set(tools) == {"list_shelves", "search", "fetch", "ask", "study", "list_documents",
                           "ingest_status", "usage", "add_text", "add_url"}
-    for name in ("list_shelves", "search", "fetch", "ask", "list_documents", "ingest_status",
-                 "usage"):
+    for name in ("list_shelves", "search", "fetch", "ask", "study", "list_documents",
+                 "ingest_status", "usage"):
         assert tools[name]["annotations"]["readOnlyHint"] is True, name
     assert tools["add_text"]["annotations"]["readOnlyHint"] is False
     assert tools["add_url"]["annotations"]["openWorldHint"] is True

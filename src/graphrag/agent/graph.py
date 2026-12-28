@@ -28,7 +28,7 @@ from graphrag.agent.tools import (
 )
 from graphrag.core.logging import get_logger
 from graphrag.core.messages import content_to_text as _text
-from graphrag.core.types import QueryResult, RetrievedChunk
+from graphrag.core.types import AnswerPreset, QueryResult, RetrievedChunk
 from graphrag.retrieval.plan import RetrievalPlan, use_plan
 from graphrag.trace import step
 from graphrag.trace import steps as trace_steps
@@ -493,6 +493,12 @@ class AgentRunner:
             prompt += external_tools_section(external.prompt_entries())
         chat = model or self._model
         tools = build_tools(self._ctx) + outside
+        if resolved_preset is AnswerPreset.EXAM:
+            # Every past paper at once (graphrag/exams); the cards are bound
+            # per run by the caller, so the tool itself does no I/O.
+            from graphrag.exams.tool import exam_tool
+
+            tools.append(exam_tool())
         saver = self._checkpointer if remember else None
         # Earlier turns go to the model as question and answer only; see
         # `agent.history`. The saved conversation is unchanged.

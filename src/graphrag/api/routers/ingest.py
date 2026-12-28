@@ -146,6 +146,11 @@ async def _run_ingest(
     status = store.get(job_id)
     await finalize_file(db, file_id, status)
     await _record_chunks(recorder, account_id, status)
+    # On an exam shelf, read the paper into its card (graphrag/exams). Quiet
+    # and best-effort: the document is already searchable either way.
+    from graphrag.exams.store import read_file
+
+    await read_file(container, db, file_id)
 
 
 async def _record_chunks(recorder, account_id: str | None, status: JobStatus | None) -> None:

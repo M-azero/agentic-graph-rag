@@ -330,6 +330,25 @@ class Neo4jGraphStore(GraphStore):
                 rows=batch,
             )
 
+    def document_text(self, source: str, max_chars: int = 60_000) -> str:
+        rows = self._run(
+            """
+            MATCH (c:Chunk {corpus: $corpus, source: $source})
+            RETURN c.text AS text
+            ORDER BY coalesce(c.index, 0)
+            """,
+            source=source,
+        )
+        parts: list[str] = []
+        used = 0
+        for row in rows:
+            text = row["text"] or ""
+            if used + len(text) > max_chars:
+                break
+            parts.append(text)
+            used += len(text) + 2
+        return "\n\n".join(parts)
+
     def delete_document(self, source: str) -> int:
         rows = self._run(
             """

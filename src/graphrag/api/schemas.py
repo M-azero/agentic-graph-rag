@@ -64,6 +64,37 @@ class QueryRequest(BaseModel):
     stream: bool | None = None
     # Chat model id from the allowed list; unknown ids fall back to the default.
     model: str | None = Field(None, max_length=_MAX_MODEL_ID_CHARS)
+    # A study command: quiz, test, flashcards, summary, explain, plan, exam,
+    # predict or mock (graphrag/study.py). The server writes the instructions;
+    # `question` is what was typed ("/quiz cells 10 hard"), read only for its
+    # topic and option words.
+    command: str | None = Field(None, max_length=20)
+    # Options for API clients, over the words read from `question`: count,
+    # format, difficulty, length, level, days, minutes.
+    options: dict[str, str | int] | None = None
+
+    @field_validator("command")
+    @classmethod
+    def _known_command(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        from graphrag.study import COMMANDS
+
+        name = value.strip().lower()
+        if name not in COMMANDS:
+            raise ValueError(f"unknown command; one of: {', '.join(COMMANDS)}")
+        return name
+
+    @field_validator("options")
+    @classmethod
+    def _known_options(cls, value: dict | None) -> dict | None:
+        if not value:
+            return None
+        keys = ("count", "format", "difficulty", "length", "level", "days", "minutes")
+        return {
+            k: (v if isinstance(v, int) else str(v)[:20])
+            for k, v in value.items() if k in keys
+        }
 
 
 class ToolCall(BaseModel):

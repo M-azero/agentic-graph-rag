@@ -76,6 +76,15 @@ class GraphStore(abc.ABC):
         was removed it should return without touching the rest of the corpus.
         """
 
+    def document_text(self, source: str, max_chars: int = 60_000) -> str:
+        """The text ingested from `source`, its chunks in document order.
+
+        Used to read a document again without loading the file (and paying for
+        OCR) a second time, e.g. to read a past exam paper into a card. Chunks
+        overlap a little at their edges. Stores that cannot do this return "".
+        """
+        return ""
+
     @abc.abstractmethod
     def neighbors(self, entity_name: str, hops: int = 2) -> str:
         """Return a human-readable list of relations around an entity."""

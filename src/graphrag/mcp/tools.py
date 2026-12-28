@@ -313,19 +313,47 @@ class Tools:
     async def ask(
         self, question: str, shelf: str | None = None, style: str | None = None
     ) -> AskOut:
+        if not question.strip():
+            raise ToolError("Ask a question.")
+        return await self._answer(question[:4000], shelf, style)
+
+    async def study(
+        self, mode: str, topic: str = "", shelf: str | None = None,
+        options: dict | None = None,
+    ) -> AskOut:
+        """A study command (graphrag/study.py), written by the server and run
+        like `ask`."""
+        from graphrag.study import COMMANDS
+
+        name = (mode or "").strip().lower()
+        if name not in COMMANDS:
+            raise ToolError("mode must be one of: " + ", ".join(COMMANDS))
+        return await self._answer(
+            "", shelf, None, command=name, topic=topic,
+            options={k: v for k, v in (options or {}).items() if v},
+        )
+
+    async def _answer(
+        self, question: str, shelf: str | None, style: str | None,
+        *, command: str | None = None, topic: str = "", options: dict | None = None,
+    ) -> AskOut:
         from graphrag.api.routers.query import (
             choose_model,
             guard_context,
             outside_tools,
             run_question,
+            shelf_exam_cards,
+            study_request,
         )
         from graphrag.limits import charge_message
 
         user, _, client_id = caller()
         self.throttle(user)
-        if not question.strip():
-            raise ToolError("Ask a question.")
         ref = await self.shelf(user, shelf)
+        preset, focus, meta = ref.preset, None, {"via": "mcp", "client": client_id[:64]}
+        if command:
+            question, focus, _, preset = study_request(command, topic, options, ref.preset)
+            meta["command"] = command
         state = self.state
         container = state.container
         try:
@@ -335,19 +363,21 @@ class Tools:
             raise ToolError(_reason(exc)) from None
         guard_ctx = await guard_context(container, state.db, user, ref, None)
         external = await outside_tools(container, state.db, user, ref)
+        cards = await shelf_exam_cards(state.db, user, ref.slug) if preset == "exam" else None
         # Its own throwaway thread: the calling app keeps the conversation, and
         # nothing asked here lands in a web chat. Forgotten once answered.
         thread = f"mcp-{uuid.uuid4().hex[:12]}"
         try:
             done = await run_question(
                 request=self.request, container=container, service=state.query_service,
-                user=user, question=question[:4000],
+                user=user, question=question,
                 style=style if style in _STYLES else "detailed",
-                preset=ref.preset, shelf=ref.slug,
+                preset=preset, shelf=ref.slug,
                 thread_id=thread,
                 model=chosen.model, model_name=chosen.name,
-                meta={"via": "mcp", "client": client_id[:64]},
+                meta=meta,
                 guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
+                focus=focus, exam_cards=cards,
             )
         except HTTPException as exc:
             raise ToolError(_reason(exc)) from None
@@ -558,6 +588,28 @@ def register(server, app) -> Tools:
         not cover the question it says so instead of guessing. `style`: concise,
         detailed (default), technical or eli5."""
         return await tools.ask(question, shelf or None, style or None)
+
+    @tool("study", "Study from your documents", READ_ONLY, "Preparing study material",
+          "Ready")
+    async def study(
+        mode: str, topic: str = "", shelf: str = "", count: str = "", format: str = "",
+        difficulty: str = "",
+    ) -> AskOut:
+        """Study material written from the user's documents, with citations.
+        `mode`: quiz, test (a full practice test with marks), flashcards (a
+        Front | Back | Source table), summary, explain, plan (a study plan),
+        exam (patterns in past exam papers, lecturer by lecturer), predict
+        (likely exam questions, with reasons) or mock (a new paper in a
+        lecturer's style). `topic`: what to cover, or a lecturer or course for
+        exam, predict and mock; empty for the whole shelf. `count`: how many
+        questions or cards. `format` (quiz): mcq, truefalse, fill, matching,
+        ordering, short, long, calc, case, mistake or mixed (default).
+        `difficulty`: easy, medium, hard or mixed. Show the result to the user
+        as it is; quiz answers are on the lines starting "Answer:"."""
+        return await tools.study(
+            mode, topic, shelf or None,
+            {"count": count, "format": format, "difficulty": difficulty},
+        )
 
     @tool("list_documents", "List documents", READ_ONLY, "Listing documents", "Listed documents")
     async def list_documents(shelf: str = "") -> DocumentsOut:

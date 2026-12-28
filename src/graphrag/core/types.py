@@ -29,6 +29,7 @@ class AnswerPreset(enum.StrEnum):
 
     GENERAL = "general"
     STUDY = "study"
+    EXAM = "exam"
     RESEARCH = "research"
     FINANCE = "finance"
     LEGAL = "legal"
