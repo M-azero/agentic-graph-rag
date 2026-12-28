@@ -299,6 +299,18 @@ def _stamp_issuer(response: Response, urls: McpUrls) -> Response:
     return response
 
 
+def as_metadata_routes(urls: McpUrls) -> list[str]:
+    """Every path the authorization-server metadata is served on: the bare one
+    first, then the issuer-style paths a client may derive from the MCP
+    address (`/api/mcp`) or the API prefix (`/api`)."""
+    paths = [AS_METADATA_PATH]
+    mcp_path = urlparse(urls.resource).path.rstrip("/")
+    for suffix in (mcp_path, mcp_path.rsplit("/", 1)[0]):
+        if suffix and suffix != "/":
+            paths.append(AS_METADATA_PATH + suffix)
+    return list(dict.fromkeys(paths))
+
+
 def _needs_account(service: McpService, user: AuthUser) -> None:
     if not getattr(service.store, "needs_accounts", False):
         return
@@ -332,7 +344,13 @@ def build_router(urls: McpUrls | None) -> APIRouter:
         # one, which some clients try first.
         for path in dict.fromkeys([urls.prm_route, PRM_PATH]):
             router.add_api_route(path, resource_metadata, methods=["GET"])
-        router.add_api_route(AS_METADATA_PATH, server_metadata, methods=["GET"])
+        # The issuer is the bare origin, so RFC 8414 puts its metadata at the
+        # bare well-known path. Some clients build the path from the MCP
+        # address instead (ChatGPT has been seen asking for
+        # `…/oauth-authorization-server/mcp`); the same document answers there
+        # too, rather than a 404 that ends their discovery.
+        for path in as_metadata_routes(urls):
+            router.add_api_route(path, server_metadata, methods=["GET"])
 
     # -- the OAuth endpoints (protocol handling is the SDK's) -------------------------------
 

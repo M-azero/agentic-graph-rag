@@ -191,3 +191,16 @@ def test_the_proxy_body_cap_clears_the_api_file_cap(caddyfile):
         re.M,
     )
     assert int(example.group(1)) > api_mb, ".env.example must exceed api.max_upload_mb"
+
+
+def test_every_well_known_path_reaches_the_api(caddyfile):
+    """All of /.well-known is proxied to the API, which 404s what it does not
+    serve. Narrower, the catch-all answered /.well-known/openid-configuration
+    with the app's index.html and a 200 — a page an AI app probing for sign-in
+    metadata tries to parse as JSON."""
+    match = re.search(r"@(\w+)\s+path\s+/\.well-known/\*\s*\n", caddyfile)
+    assert match, "expected a `path /.well-known/*` matcher"
+    block = re.search(
+        rf"handle\s+@{match.group(1)}\s*\{{(.*?)\n\t\}}", caddyfile, re.DOTALL
+    )
+    assert block and "reverse_proxy api:8000" in block.group(1)

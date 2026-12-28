@@ -697,8 +697,9 @@ function ConnectedAppsPanel() {
                 Organization settings.
               </Step>
               <Step name="ChatGPT">
-                Open Plugins, choose +, then Add custom MCP server. Paste the address and choose
-                OAuth. Business, Enterprise and Edu workspaces, on the web.
+                Open Plugins, choose +, then Add custom MCP server. Paste the address, choose
+                OAuth, then Create as a plugin. Install it, then start a new chat and turn it on
+                there. Business, Enterprise and Edu workspaces, on the web.
               </Step>
               <Step name="Gemini">
                 On gemini.google.com, open Settings, then Connected Apps, and choose Add a custom
