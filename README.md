@@ -19,6 +19,14 @@ ChatGPT and Gemini.
 
 What changed in the last two months, one entry per change, newest first.
 
+- **28 Dec 2026 · Answers that run out of searches still answer**
+  ([#32](https://github.com/M-azero/agentic-graph-rag/pull/32))\
+  A long study request could use every search an answer is allowed and end on
+  the agent library's error, "Recursion limit of 13 reached", instead of an
+  answer. Now the last step is told it is the last, and a model that still asks
+  for a search gets one more call, without tools, that writes the answer from
+  the passages already found. An answer written in the final step is no longer
+  thrown away.
 - **28 Dec 2026 · Exam mode and "/" commands**
   ([#31](https://github.com/M-azero/agentic-graph-rag/pull/31))\
   Type "/" in the chat for commands: `/quiz`, `/test`, `/flashcards`, `/summary`,

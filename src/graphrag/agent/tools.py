@@ -305,6 +305,19 @@ def format_passages(chunks: list[RetrievedChunk]) -> str:
     return _format(chunks)
 
 
+def format_passage(chunk: RetrievedChunk) -> str:
+    """One passage as `format_passages` renders it, for a caller that packs
+    passages into a budget of its own (see `agent.finish`)."""
+    return _block(chunk)
+
+
+def format_graph_text(label: str, text: str) -> str:
+    """Graph-derived text under its citable label, fenced as `_graph_data`
+    fences it, without recording the label again."""
+    clean = sanitize_untrusted(text, _MAX_TOOL_OUTPUT_CHARS)
+    return f"[source: {label}]\n" + wrap_untrusted(label, clean)
+
+
 def _graph_data(label: str, text: str) -> str:
     """Wrap graph-derived text (entity names/descriptions extracted from user
     documents by an LLM — untrusted like everything else).
