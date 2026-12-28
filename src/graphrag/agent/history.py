@@ -15,6 +15,8 @@ passages back when they are needed.
 The system prompt and the tool list come first and never change, so providers
 that cache the start of a prompt keep caching them; within one answer the
 whole history before the current turn is identical from call to call, too.
+The one exception is an answer's last possible model call, whose system
+message also says that it is the last (see `agent.finish`).
 
 Only what is sent changes: the saved conversation keeps everything.
 """
@@ -40,6 +42,16 @@ KEEP_TURNS = 6
 FULL_ANSWERS = 2
 # Older answers are cut to this many characters.
 OLDER_ANSWER_CHARS = 1500
+
+# Steps left at the model call that can no longer use a tool and still finish:
+# 1 under the even step limit the agent runs with (see `agent.finish`), and 2
+# would be the last such call under an odd one, so both are covered.
+LAST_CALL_STEPS = 2
+LAST_CALL_NOTE = (
+    "This is the last step of this answer: no more tool calls are possible. "
+    "Write the answer now from what the tools returned above, with its "
+    "[source: ...] citations, and say plainly what that does not cover."
+)
 
 
 def compact_history(
@@ -85,17 +97,26 @@ class HistoryPrompt:
     A callable rather than a string, so it runs inside the model node on every
     call (no extra graph step, which would shift the step limit). `text` keeps
     the system message readable for callers and tests.
+
+    It also sees the steps the run has left, and on the last call that can
+    still finish it adds `LAST_CALL_NOTE`, so the model answers from what it
+    has instead of asking for a search there is no room for.
     """
 
-    __slots__ = ("_system", "text")
+    __slots__ = ("_last", "_system", "text")
 
     def __init__(self, text: str) -> None:
         self.text = text
         self._system = SystemMessage(content=text)
+        self._last = SystemMessage(content=f"{text}\n\n{LAST_CALL_NOTE}")
 
     def __call__(self, state) -> list[BaseMessage]:
-        messages = state["messages"] if isinstance(state, dict) else state.messages
-        return [self._system, *compact_history(messages)]
+        if isinstance(state, dict):
+            messages, left = state["messages"], state.get("remaining_steps")
+        else:
+            messages, left = state.messages, getattr(state, "remaining_steps", None)
+        last = left is not None and left <= LAST_CALL_STEPS
+        return [self._last if last else self._system, *compact_history(messages)]
 
     def __str__(self) -> str:
         return self.text
@@ -106,4 +127,10 @@ def tool_traffic(messages: Sequence[BaseMessage]) -> int:
     return sum(1 for m in messages if isinstance(m, ToolMessage))
 
 
-__all__ = ["HistoryPrompt", "compact_history", "tool_traffic"]
+__all__ = [
+    "LAST_CALL_NOTE",
+    "LAST_CALL_STEPS",
+    "HistoryPrompt",
+    "compact_history",
+    "tool_traffic",
+]

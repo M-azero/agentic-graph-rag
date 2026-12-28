@@ -11,8 +11,10 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langgraph.errors import GraphRecursionError
 from langgraph.prebuilt import create_react_agent
 
+from graphrag.agent import finish
 from graphrag.agent.history import HistoryPrompt
 from graphrag.agent.live import ANSWER, LiveChannel, active_channel
 from graphrag.agent.presets import answer_instruction, canonical_preset
@@ -218,11 +220,18 @@ class AgentSession:
         *,
         plan: RetrievalPlan | None = None,
         sink: SourceSink | None = None,
+        model: BaseChatModel | None = None,
+        system: str = "",
     ) -> None:
         self._agent = agent
         self._input = {"messages": [HumanMessage(content=question)]}
         self._config = config
         self._meter = meter
+        # The agent's own model and system message, for the closing call when
+        # a run uses every step it has (see `agent.finish`). Without a model
+        # such a run ends as the library ends it.
+        self._model = model
+        self._system = system
         self._plan = plan
         self._shared_sink = sink
         self._sink: SourceSink | None = None
@@ -328,9 +337,16 @@ class AgentSession:
         with self._collecting(), step(
             trace_steps.AGENT_RUN, question=self._question()
         ) as s:
-            return self._traced(
-                s, self._shape(self._agent.invoke(self._input, self._config))
-            )
+            try:
+                final = self._agent.invoke(self._input, self._config)
+            except GraphRecursionError:
+                if self._model is None:
+                    raise
+                final = self._close(self._saved(), s, finish.LIMIT)
+            else:
+                if self._model is not None and finish.ran_out(final):
+                    final = self._close(final, s, finish.GUARD)
+            return self._traced(s, self._shape(final))
 
     async def arun(self) -> QueryResult:
         """Async run — every API path.
@@ -345,11 +361,111 @@ class AgentSession:
         with self._collecting(), step(
             trace_steps.AGENT_RUN, question=self._question()
         ) as s:
-            if channel is None:
-                final = await self._agent.ainvoke(self._input, self._config)
+            try:
+                if channel is None:
+                    final = await self._agent.ainvoke(self._input, self._config)
+                else:
+                    final = await self._astream_into(channel)
+            except GraphRecursionError:
+                # The even step limit should make this unreachable; kept so
+                # that a library change shows up as a closing answer and a log
+                # line, not as its error text on the reader's screen.
+                if self._model is None:
+                    raise
+                final = await self._aclose(await self._asaved(), channel, s, finish.LIMIT)
             else:
-                final = await self._astream_into(channel)
+                if self._model is not None and finish.ran_out(final):
+                    final = await self._aclose(final, channel, s, finish.GUARD)
             return self._traced(s, self._shape(final))
+
+    # -- out of steps (see `agent.finish`) --------------------------------------
+
+    def _closing_prompt(self, final: dict | None, s, cause: str):
+        """The run's messages, and the closing call's prompt: None when the
+        run did write its answer and the limit only threw it away."""
+        messages = list((final or {}).get("messages") or self._input["messages"])
+        rounds = sum(1 for m in messages if isinstance(m, AIMessage) and m.tool_calls)
+        log.warning(
+            "agent_out_of_steps", cause=cause, tool_rounds=rounds, sources=len(self.sources)
+        )
+        s.meta(out_of_steps=cause)
+        if cause == finish.LIMIT and finish.written_answer(messages):
+            return messages, None
+        passages = finish.evidence_text(self._sink)
+        return messages, finish.finish_messages(
+            self._system, messages, self._question(), passages
+        )
+
+    def _closing_config(self) -> dict:
+        # The meter rides along, so the closing call is billed like the rest.
+        callbacks = self._config.get("callbacks")
+        return {"callbacks": list(callbacks)} if callbacks else {}
+
+    async def _aclose(self, final: dict | None, channel, s, cause: str) -> dict:
+        messages, prompt = self._closing_prompt(final, s, cause)
+        if prompt is None:
+            return {"messages": messages}
+        text = await finish.write(self._model, prompt, self._closing_config(), channel)
+        messages, reply = finish.with_answer(messages, text)
+        await self._asave(reply)
+        return {"messages": messages}
+
+    def _close(self, final: dict | None, s, cause: str) -> dict:
+        messages, prompt = self._closing_prompt(final, s, cause)
+        if prompt is None:
+            return {"messages": messages}
+        reply = self._model.invoke(prompt, config=self._closing_config())
+        messages, answer = finish.with_answer(messages, _text(reply.content))
+        self._save(answer)
+        return {"messages": messages}
+
+    def _remembers(self) -> bool:
+        return getattr(self._agent, "checkpointer", None) is not None
+
+    async def _asaved(self) -> dict | None:
+        """The run's last saved state, when the agent keeps one: after a raise
+        it is the only record of what the run did."""
+        if not self._remembers():
+            return None
+        try:
+            snapshot = await self._agent.aget_state(self._config)
+        except Exception as exc:
+            log.warning("agent_state_unreadable", error=str(exc)[:200])
+            return None
+        values = getattr(snapshot, "values", None)
+        return values if isinstance(values, dict) and values.get("messages") else None
+
+    def _saved(self) -> dict | None:
+        if not self._remembers():
+            return None
+        try:
+            snapshot = self._agent.get_state(self._config)
+        except Exception as exc:
+            log.warning("agent_state_unreadable", error=str(exc)[:200])
+            return None
+        values = getattr(snapshot, "values", None)
+        return values if isinstance(values, dict) and values.get("messages") else None
+
+    async def _asave(self, reply: AIMessage) -> None:
+        """Put the closing answer in the saved conversation, in the stock
+        sentence's place, so the next question's history holds what the
+        reader was actually told. Best effort: the answer ships either way."""
+        if not self._remembers():
+            return
+        try:
+            await self._agent.aupdate_state(
+                self._config, {"messages": [reply]}, as_node="agent"
+            )
+        except Exception as exc:
+            log.warning("agent_closing_answer_not_saved", error=str(exc)[:200])
+
+    def _save(self, reply: AIMessage) -> None:
+        if not self._remembers():
+            return
+        try:
+            self._agent.update_state(self._config, {"messages": [reply]}, as_node="agent")
+        except Exception as exc:
+            log.warning("agent_closing_answer_not_saved", error=str(exc)[:200])
 
     async def _astream_into(self, channel: LiveChannel) -> dict:
         """Run the agent, publishing its answer text, and return the final state.
@@ -417,16 +533,20 @@ class AgentRunner:
         self._default_style = default_style
         self._default_preset = default_preset
         # One tool iteration is two graph supersteps (agent -> tools), plus one
-        # final answer step. This is what bounds a looping agent.
-        self._recursion_limit = 2 * max(1, max_tool_iterations) + 1
+        # final answer step. This is what bounds a looping agent. Even, 2k + 2,
+        # not 2k + 1: under an odd limit the last model call raises even when
+        # it answers, and the reader saw the library's error (see
+        # `agent.finish`). k tool rounds and an answer still fit.
+        self._recursion_limit = 2 * max(1, max_tool_iterations) + 2
         # Built once: every field is tenant-scoped and nothing in it varies per
         # question, so the tools closing over it can be compiled once too.
         self._ctx = ToolContext(
             vector=vector, hybrid=hybrid, graph=graph, embedder=embedder,
             top_k=top_k, graph_hops=graph_hops,
         )
+        # key -> (chat model, compiled agent, system message text)
         self._agents: OrderedDict[
-            tuple[str, str, int | None, bool, int], tuple[Any, Any]
+            tuple[str, str, int | None, bool, int], tuple[Any, Any, str]
         ] = OrderedDict()
 
     def _agent_for(
@@ -480,7 +600,7 @@ class AgentRunner:
         cached = self._agents.get(key)
         if cached is not None:
             self._agents.move_to_end(key)
-            return cached[1]
+            return cached
 
         # The answer instruction lives in the system prompt, not the human turn:
         # everything on the system side is ours, everything on the human side is
@@ -511,11 +631,14 @@ class AgentRunner:
             )
 
         # Value keeps `chat` alive alongside the agent — that is what makes the
-        # id() key safe, so don't reduce this to storing the agent alone.
-        self._agents[key] = (chat, agent)
+        # id() key safe, so don't reduce this to storing the agent alone. The
+        # model and the prompt text also serve a run that uses every step it
+        # has: its closing call (see `agent.finish`).
+        entry = (chat, agent, prompt)
+        self._agents[key] = entry
         while len(self._agents) > _AGENT_CACHE_SIZE:
             self._agents.popitem(last=False)  # evict LRU
-        return agent
+        return entry
 
     def session(
         self,
@@ -537,7 +660,7 @@ class AgentRunner:
         lose the first pass's evidence); `remember=False` keeps a run out of the
         user's conversation history.
         """
-        agent = self._agent_for(preset, style, model, remember)
+        chat, agent, system = self._agent_for(preset, style, model, remember)
         config: dict[str, Any] = {
             "configurable": {"thread_id": thread_id},
             "recursion_limit": self._recursion_limit,
@@ -547,4 +670,6 @@ class AgentRunner:
             # keeps the whole thread in state, so anything that counted tokens
             # from the final message list would re-charge every earlier turn.
             config["callbacks"] = [meter]
-        return AgentSession(agent, question, config, meter, plan=plan, sink=sink)
+        return AgentSession(
+            agent, question, config, meter, plan=plan, sink=sink, model=chat, system=system
+        )
