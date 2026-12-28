@@ -64,7 +64,7 @@ def test_web_search_and_drive_are_listed_only_when_on():
     assert on.web_search and on.drive_import
     assert {"Exa", "Google"} <= _names(on)
     exa = next(p for p in on.processors if p.name == "Exa")
-    assert "never your files" in exa.purpose
+    assert "never whole files" in exa.purpose
 
 
 def test_operator_details_come_from_the_environment():

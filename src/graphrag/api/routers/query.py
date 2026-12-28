@@ -225,7 +225,7 @@ def _review_citations(answer: str, result) -> tuple[list, CitationReport]:
 _GATE = Counter(
     "graphrag_relevance_gate_total",
     "Closed-domain gate outcomes",
-    ["outcome"],  # passed | refused | bypassed | empty | overview
+    ["outcome"],  # passed | refused | bypassed | empty | overview | web
 )
 
 
@@ -621,10 +621,14 @@ def _without_grounding(verdict: GuardVerdict, answer: str) -> GuardVerdict:
     )
 
 
-async def _route(container: Container, question: str, ctx: GuardContext, meter) -> RouteDecision:
-    """The router, traced (`agent/router.py`). Never raises."""
+async def _route(
+    container: Container, question: str, ctx: GuardContext, meter, web: bool = False,
+) -> RouteDecision:
+    """The router, traced (`agent/router.py`). Never raises. `web` tells it the
+    shelf may search the web, which widens "documents" to the shelf's subject."""
     cfg = container.settings.router
-    with step(trace_steps.ROUTE, question=question, context_turns=len(ctx.history)) as s:
+    with step(trace_steps.ROUTE, question=question, context_turns=len(ctx.history),
+              web=web) as s:
         if not cfg.enabled:
             s.skip("router.enabled is false")
             return route_fallback(question)
@@ -636,7 +640,7 @@ async def _route(container: Container, question: str, ctx: GuardContext, meter) 
         decision = await route_message(
             llm, question, history=ctx.history, profile=ctx.corpus,
             turns=cfg.history_turns, timeout_s=cfg.timeout_s,
-            callbacks=[meter] if meter is not None else None,
+            callbacks=[meter] if meter is not None else None, web=web,
         )
         s.output(
             route=decision.route,
@@ -650,7 +654,7 @@ async def _route(container: Container, question: str, ctx: GuardContext, meter) 
 
 
 async def _gate(
-    service, question, container, tenant, meter, shelf, external=False, overview=None,
+    service, question, container, tenant, meter, shelf, overview=None,
 ):
     """The closed-domain gate, traced. Returns True when the question passes.
 
@@ -672,13 +676,6 @@ async def _gate(
     with step(trace_steps.GATE_PROBE, question=question, min_relevance=min_rel) as s:
         if min_rel <= 0:
             s.skip("retrieval.min_relevance is 0, so the gate is disabled")
-            return True
-        if external:
-            # The shelf's owner let it reach outside tools, so "the documents
-            # don't cover this" is no longer a reason to refuse: the agent may
-            # find it elsewhere, and still refuses if it cannot.
-            _GATE.labels(outcome="external").inc()
-            s.skip("this shelf may use outside tools, so the documents need not cover it")
             return True
         probe = await _probe(service, question, tenant, meter, shelf)
         applies = bool(probe) and _gate_applies(probe)
@@ -759,7 +756,7 @@ async def _screen(
     screening, so it is still paid for.
     """
     router = (
-        asyncio.ensure_future(_route(container, question, guard_ctx, meter))
+        asyncio.ensure_future(_route(container, question, guard_ctx, meter, web=external))
         if use_router else None
     )
 
@@ -771,7 +768,7 @@ async def _screen(
     gate = None
     if not guard_ctx.history:
         gate = asyncio.ensure_future(
-            _gate(service, question, container, tenant, meter, shelf, external,
+            _gate(service, question, container, tenant, meter, shelf,
                   overview=overview_hint)
         )
     try:
@@ -792,13 +789,20 @@ async def _screen(
     if gate is None:
         # A follow-up: probed only now, with the router's standalone rewrite.
         passed = await _gate(service, decision.standalone or question, container, tenant,
-                             meter, shelf, external, overview=lambda: _ready(decision.overview))
+                             meter, shelf, overview=lambda: _ready(decision.overview))
     else:
         passed = await gate
     if decision.route == OUT_OF_SCOPE and passed:
         # Judged unrelated from the profile, matched by the documents: they win.
         log.info("route_overruled_by_evidence", standalone=decision.standalone[:120])
         decision = _with(decision, route=DOCUMENTS, reply="", decided_by="evidence")
+    elif external and decision.route == DOCUMENTS and not passed:
+        # On the shelf's subject but not in its files: with web search on, the
+        # agent may look it up, and still says so when it finds nothing. An
+        # unrelated request stays declined (above): web search fills gaps in
+        # the subject, it does not turn the shelf into an open chatbot.
+        _GATE.labels(outcome="web").inc()
+        passed = True
     return v_in, decision, passed, None
 
 

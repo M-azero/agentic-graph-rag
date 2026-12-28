@@ -325,8 +325,8 @@ tokens as `/query` — it is a real request, billed normally.
 ## Outside tools for the agent (`mcp_client`)
 
 Remote MCP servers whose tools the agent may call, such as a web search. Inert
-until `servers` lists one, and even then off for every shelf until its owner
-turns it on. See [`MCP.md`](MCP.md#outside-tools-for-the-agent) for what
+until `servers` lists one. Then on for every shelf unless its owner turns it
+off, and the agent decides per question whether to use them. See [`MCP.md`](MCP.md#outside-tools-for-the-agent) for what
 changes on a shelf that does, and how the calls are fenced.
 
 | Key                                | Default | What it does |

@@ -36,7 +36,11 @@ from graphrag.trace import step
 from graphrag.trace import steps as trace_steps
 
 _MAX_CHUNK_CHARS = 4000
-_MAX_TOOL_OUTPUT_CHARS = 8000
+# What one tool call may hand the model. Every tool result is re-sent on each
+# later model call of the same answer, so this is paid several times over.
+# Chunks are ~384 tokens (about 1,500 characters): this fits four of them
+# whole, where the old 8,000 cut a fifth one off mid-sentence.
+_MAX_TOOL_OUTPUT_CHARS = 6000
 
 # Citable provenances for answers that come from the graph rather than from one
 # chunk. `SYSTEM_PROMPT` names these, and citation validation accepts them.
@@ -148,6 +152,46 @@ def collect_sources(sink: SourceSink | None = None) -> Iterator[SourceSink]:
         _SINK.reset(token)
 
 
+class _Shown:
+    """Which chunks the model has already read during one run.
+
+    A second search often returns passages the first one already showed. Sending
+    them again costs their tokens on that call and on every later call of the
+    run, and tells the model nothing new, so a repeat is named, not re-sent.
+
+    Per run, not per sink: a review loop's second pass shares the first pass's
+    sink (one citation list) but starts from a fresh transcript, so it must see
+    the text again.
+    """
+
+    __slots__ = ("_ids", "_lock")
+
+    def __init__(self) -> None:
+        self._ids: set[str] = set()
+        self._lock = threading.Lock()
+
+    def seen(self, chunk_id: str) -> bool:
+        with self._lock:
+            return chunk_id in self._ids
+
+    def mark(self, chunk_ids: list[str]) -> None:
+        with self._lock:
+            self._ids.update(chunk_ids)
+
+
+_SHOWN: ContextVar[_Shown | None] = ContextVar("graphrag_shown_chunks", default=None)
+
+
+@contextmanager
+def fresh_reading() -> Iterator[None]:
+    """Scope "already shown" to one agent run (see `_Shown`)."""
+    token = _SHOWN.set(_Shown())
+    try:
+        yield
+    finally:
+        _SHOWN.reset(token)
+
+
 # Whether the run in flight may use the operator's outside tools (its shelf
 # opted in; see graphrag/mcp/client.py). A ContextVar for the reason the sink
 # is one: the agent is compiled once and outlives the question, so a per-run
@@ -204,6 +248,50 @@ def _format(chunks: list[RetrievedChunk]) -> str:
             for c in chunks
         )
     )
+
+
+def _block(c: RetrievedChunk) -> str:
+    return (
+        f"[source: {_src(c.source)}]\n[chunk: {_src(c.chunk_id)}]\n"
+        + wrap_untrusted(_src(c.source), sanitize_untrusted(c.text.strip(), _MAX_CHUNK_CHARS))
+    )
+
+
+def _present(chunks: list[RetrievedChunk], budget: int = _MAX_TOOL_OUTPUT_CHARS) -> str:
+    """What a search tool hands the model: whole passages, best first, within
+    `budget`, minus the ones this run has already shown.
+
+    Records exactly the chunks the model was shown as the run's sources, so the
+    citation list never includes a passage cut off before the model saw it.
+    """
+    if not chunks:
+        return "No results."
+    shown = _SHOWN.get()
+    parts: list[str] = []
+    visible: list[RetrievedChunk] = []
+    repeats: list[RetrievedChunk] = []
+    used = 0
+    for c in chunks:
+        if shown is not None and shown.seen(c.chunk_id):
+            repeats.append(c)
+            continue
+        block = _block(c)
+        if parts and used + len(block) > budget:
+            continue  # a smaller passage further down may still fit
+        parts.append(block)
+        visible.append(c)
+        used += len(block) + 2
+    if shown is not None:
+        shown.mark([c.chunk_id for c in visible])
+    _collect(visible)
+    if repeats:
+        names = ", ".join(
+            f"[chunk: {_src(c.chunk_id)}] from {_src(c.source)}" for c in repeats[:12]
+        )
+        parts.append(f"Also matched, already shown above in this answer: {names}.")
+    if not visible and not repeats:
+        return "No results."
+    return "\n\n".join(parts)
 
 
 def format_passages(chunks: list[RetrievedChunk]) -> str:
@@ -268,15 +356,11 @@ def build_tools(ctx: ToolContext) -> list[StructuredTool]:
     def hybrid_search(query: str) -> str:
         """Search the knowledge base with the strong hybrid retriever (vector +
         graph + keyword, reranked). Use this for most questions."""
-        chunks = ctx.hybrid.retrieve(query, _k())
-        _collect(chunks)
-        return _format(chunks)
+        return _present(ctx.hybrid.retrieve(query, _k()))
 
     def vector_search(query: str) -> str:
         """Semantic similarity search over text chunks. Use to find passages about a topic."""
-        chunks = ctx.vector.retrieve(query, _k())
-        _collect(chunks)
-        return _format(chunks)
+        return _present(ctx.vector.retrieve(query, _k()))
 
     def graph_neighbors(entity: str) -> str:
         """List the relationships around one entity in the knowledge graph. Use for
@@ -289,8 +373,9 @@ def build_tools(ctx: ToolContext) -> list[StructuredTool]:
         names = [e.strip() for e in entities.split(",") if e.strip()]
         parts = [ctx.graph.neighbors(name, _hops()) for name in names]
         chunks = ctx.graph.chunks_for_entities(names, limit=_k())
-        _collect(chunks)
-        return _cap(_graph_data(GRAPH_LABEL, "\n\n".join(parts)) + "\n\n" + _format(chunks))
+        graph = _graph_data(GRAPH_LABEL, "\n\n".join(parts))
+        room = max(_MAX_TOOL_OUTPUT_CHARS - len(graph), _MAX_TOOL_OUTPUT_CHARS // 3)
+        return graph + "\n\n" + _present(chunks, room)
 
     def get_entity(name: str) -> str:
         """Look up what the graph knows about a single entity: its type, description,
@@ -306,20 +391,18 @@ def build_tools(ctx: ToolContext) -> list[StructuredTool]:
 
     def fulltext_search(text: str) -> str:
         """Exact keyword search over chunks. Use when you know a specific term."""
-        chunks = ctx.graph.fulltext_chunks(text, _k())
-        _collect(chunks)
-        return _format(chunks)
+        return _present(ctx.graph.fulltext_chunks(text, _k()))
 
     def compare(subjects: str) -> str:
         """Gather evidence about several subjects for a side-by-side comparison.
         Pass a comma-separated list of subjects (e.g. 'Postgres, MySQL')."""
         names = [s.strip() for s in subjects.split(",") if s.strip()]
+        share = max(1500, _MAX_TOOL_OUTPUT_CHARS // max(1, len(names)))
         blocks = []
         for name in names:
             chunks = ctx.hybrid.retrieve(name, max(3, _k() // 2))
-            _collect(chunks)
-            blocks.append(f"### {name}\n{_format(chunks)}")
-        return _cap("\n\n".join(blocks))
+            blocks.append(f"### {sanitize_untrusted(name, 200)}\n{_present(chunks, share)}")
+        return "\n\n".join(blocks)
 
     def read_around(chunk_id: str) -> str:
         """Read the passages immediately before and after a chunk you already
@@ -329,9 +412,7 @@ def build_tools(ctx: ToolContext) -> list[StructuredTool]:
         ids = [i.strip() for i in chunk_id.split(",") if i.strip()]
         if not ids:
             return "No results."
-        chunks = ctx.graph.chunk_window(ids, before=1, after=1)
-        _collect(chunks)
-        return _format(chunks)
+        return _present(ctx.graph.chunk_window(ids, before=1, after=1))
 
     def global_search(question: str) -> str:
         """Answer corpus-wide questions ('what are the main themes?', 'give an

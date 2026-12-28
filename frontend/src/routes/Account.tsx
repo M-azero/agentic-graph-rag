@@ -926,8 +926,8 @@ function OutsideToolsPanel() {
 
   return (
     <Panel>
-      <PanelTitle hint="Let a shelf look things up beyond your documents when they don't have the answer. Off until you turn it on, shelf by shelf.">
-        Outside tools
+      <PanelTitle hint="On for every shelf. The assistant searches only when your documents don't have the answer, and only for questions on the shelf's subject. Turn it off to keep a shelf to your documents alone.">
+        Web search
       </PanelTitle>
 
       <div className="space-y-5">
@@ -946,11 +946,11 @@ function OutsideToolsPanel() {
           ))}
         </ul>
 
-        <Alert tone="caution">
-          On a shelf with this on, your question, and any passages from its documents the
-          assistant decides to send, can go to these services. Answers name what came from
-          outside your documents.
-        </Alert>
+        <p className="text-sm text-muted">
+          When it searches, the search words the assistant writes go to these services. They come from
+          your question and can include words from your documents, never whole files. Anything taken
+          from the web is marked as such in the answer.
+        </p>
 
         <ul className="divide-y divide-line/10">
           {list.map((shelf) => {
@@ -968,9 +968,7 @@ function OutsideToolsPanel() {
                   />
                   <span className="truncate text-sm text-body">{shelf.name}</span>
                 </label>
-                <Tag tone={on ? "caution" : "neutral"}>
-                  {on ? "Documents and outside tools" : "Documents only"}
-                </Tag>
+                <Tag tone="neutral">{on ? "Documents and web" : "Documents only"}</Tag>
               </li>
             );
           })}

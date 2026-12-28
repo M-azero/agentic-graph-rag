@@ -185,17 +185,29 @@ def _conversation_block(history: list[dict[str, str]], turns: int) -> str:
     return "Conversation so far (oldest first):\n" + "\n".join(lines)
 
 
+# Added when the shelf may search the web. Ours, outside every fence: it
+# widens "documents" from what the files say to what they are about.
+WEB_NOTE = (
+    "This assistant can also search the web, but only about the subject of the "
+    "documents above. A question on that subject is \"documents\" even when the "
+    "files may not cover it, including recent or live facts about it. "
+    "\"out_of_scope\" stays for requests unrelated to that subject."
+)
+
+
 def build_messages(
     question: str,
     history: list[dict[str, str]] | None,
     profile: dict[str, Any] | None,
     *,
     turns: int = 6,
+    web: bool = False,
 ) -> list[tuple[str, str]]:
     """The router's prompt as (role, text) pairs, which every chat model takes."""
     user = (
         f"{_documents_block(profile)}\n\n"
-        f"{_conversation_block(history or [], turns)}\n\n"
+        + (f"{WEB_NOTE}\n\n" if web else "")
+        + f"{_conversation_block(history or [], turns)}\n\n"
         "Last user message:\n<<<\n"
         f"{_data(question, _MAX_QUESTION_CHARS)}\n>>>"
     )
@@ -250,11 +262,12 @@ async def route_message(
     turns: int = 6,
     timeout_s: float = 10.0,
     callbacks: list | None = None,
+    web: bool = False,
 ) -> RouteDecision:
     """Route one message. Never raises: every failure is the fallback."""
     if llm is None or not (question or "").strip():
         return fallback(question)
-    messages = build_messages(question, history, profile, turns=turns)
+    messages = build_messages(question, history, profile, turns=turns, web=web)
     config: dict[str, Any] = {"callbacks": callbacks} if callbacks else {}
     try:
         reply = await asyncio.wait_for(llm.ainvoke(messages, config=config), timeout_s)

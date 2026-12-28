@@ -564,9 +564,10 @@ class McpServerCfg(BaseModel):
 
 class McpClientCfg(BaseModel):
     """Outside tools for the agent — web search, a company wiki, anything that
-    speaks MCP over HTTP. Inert until servers are listed, and then still off for
-    every shelf until its owner switches it on: answers stop being drawn only
-    from the user's documents, which is a choice the user makes, per shelf."""
+    speaks MCP over HTTP. Inert until servers are listed. Then on for every
+    shelf unless its owner switches them off, and offered as tools: the agent
+    decides per question whether to use them, and only for questions on the
+    shelf's subject (the router still declines unrelated requests)."""
 
     enabled: bool = True
     servers: list[McpServerCfg] = []
