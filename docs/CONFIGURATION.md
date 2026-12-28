@@ -300,6 +300,7 @@ never relax the grounding, citation or refusal rules above it in the prompt.
 |------------------------|--------------|
 | `agent.default_preset` | Preset for a shelf that names none, and for a request that sends none. Defaults to `general`, which defers to `agent.default_style` — that is what keeps pre-preset API clients rendering exactly the prompt they always did |
 | `agent.default_style`  | Phrasing used *only* under the `general` preset. A job preset replaces it, since both control the same axis |
+| `agent.max_tool_iterations` | Tool rounds one answer may make (default `6`). The last model call is told it is the last; a model that still asks for a search gets one more call, without tools, that writes the answer from the passages already found. The reader never sees a step-limit error |
 
 ## Pipeline inspector (`trace`)
 

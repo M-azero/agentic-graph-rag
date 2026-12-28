@@ -143,7 +143,7 @@ agent:
                               #          redis:7 serve cache/queue/limits
                               # Either way, an unreachable backend degrades to
                               # in-process memory rather than failing requests.
-  max_tool_iterations: 6
+  max_tool_iterations: 6      # tool rounds per answer; then it answers from what it found
   default_style: detailed     # concise | detailed | technical | eli5
 
 # --- Ingestion ----------------------------------------------------------------
