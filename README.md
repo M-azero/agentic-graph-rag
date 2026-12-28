@@ -19,6 +19,14 @@ ChatGPT and Gemini.
 
 What changed in the last two months, one entry per change, newest first.
 
+- **28 Dec 2026 · Deploys leave Neo4j running**
+  ([#34](https://github.com/M-azero/agentic-graph-rag/pull/34))\
+  The first deploy of #33 failed and rolled back, and the site was down for
+  about 16 minutes. Changing Neo4j's health check made that deploy restart
+  Neo4j, which took 4.5 minutes to start on a busy host, longer than the check
+  allowed. Neo4j's check is back to its original settings, so deploys no longer
+  restart it. Every other change in #33 stays.
+
 - **28 Dec 2026 · A quicker site, and deploys in minutes instead of half an hour**
   ([#33](https://github.com/M-azero/agentic-graph-rag/pull/33))\
   The site stalled now and then while the server looked idle. Redis ran under

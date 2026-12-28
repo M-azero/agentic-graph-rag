@@ -56,17 +56,17 @@ services:
     deploy:
       resources:
         limits: { cpus: "${NEO4J_CPU_LIMIT:-2}", memory: "${NEO4J_MEM_LIMIT:-2560m}" }
-    # Every 30s once up, every 2s while starting (so startup and deploys still
-    # notice health at once). Each check is a `docker exec` whose cost lands in
-    # this container's CPU limit; at 10s, with five services, the checks alone
-    # used about a third of a CPU on a small host.
+    # Kept at its original settings on purpose. Any change to this block makes
+    # the next deploy restart Neo4j, and while a deploy loads the host Neo4j can
+    # take 4.5 minutes to start, more than these settings allow (about 200s):
+    # the deploy then fails and rolls back, with the site down meanwhile. Change
+    # it only together with a far longer start_period, at a time when a Neo4j
+    # restart is acceptable.
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
-      interval: 30s
+      interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 120s
-      start_interval: 2s
+      retries: 20
 
   postgres:
     image: postgres:16-alpine
@@ -94,7 +94,11 @@ services:
     deploy:
       resources:
         limits: { cpus: "${POSTGRES_CPU_LIMIT:-1}", memory: "${POSTGRES_MEM_LIMIT:-1g}" }
-    healthcheck:   # cadence: see neo4j
+    # Every 30s once up, every 2s while starting (so startup and deploys still
+    # notice health at once). Each check is a `docker exec` whose cost lands in
+    # this container's CPU limit; at 10s, with five services, the checks alone
+    # used about a third of a CPU on a small host. (Not Neo4j's: see above.)
+    healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-graphrag} -d ${POSTGRES_DB:-graphrag}"]
       interval: 30s
       timeout: 5s
@@ -127,7 +131,7 @@ services:
     deploy:
       resources:
         limits: { cpus: "${REDIS_CPU_LIMIT:-1}", memory: "${REDIS_MEM_LIMIT:-384m}" }
-    healthcheck:   # cadence: see neo4j
+    healthcheck:   # cadence: see postgres
       test: ["CMD", "redis-cli", "ping"]
       interval: 30s
       timeout: 3s
@@ -168,7 +172,7 @@ services:
         limits: { cpus: "${API_CPU_LIMIT:-3}", memory: "${API_MEM_LIMIT:-3g}" }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 30s       # cadence: see neo4j
+      interval: 30s       # cadence: see postgres
       timeout: 5s
       retries: 10
       start_period: 60s   # first boot may download local models
