@@ -222,8 +222,8 @@ class ShelfInfo(BaseModel):
     is_default: bool = False
     files: int = 0
     # May answers on this shelf also draw on the operator's outside tools
-    # (graphrag/mcp/client.py)? Off until the owner switches it on.
-    external_tools: bool = False
+    # (graphrag/mcp/client.py)? On unless the owner switches it off.
+    external_tools: bool = True
 
 
 class OutsideToolServer(BaseModel):

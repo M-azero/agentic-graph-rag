@@ -390,7 +390,8 @@ def _spy(monkeypatch) -> list:
     real = graph_mod.create_react_agent
 
     def spy(chat, tools, **kwargs):
-        seen.append(([t.name for t in tools], kwargs.get("prompt", "")))
+        prompt = kwargs.get("prompt", "")
+        seen.append(([t.name for t in tools], getattr(prompt, "text", prompt)))
         return real(chat, tools, **kwargs)
 
     monkeypatch.setattr(graph_mod, "create_react_agent", spy)
@@ -460,14 +461,15 @@ def test_prompt_section_names_servers_and_keeps_the_refusal_rule():
 # -- the question path ---------------------------------------------------------------
 
 
-async def test_gate_steps_aside_for_shelves_with_outside_tools():
+async def test_the_gate_still_probes_on_shelves_with_outside_tools():
+    """It used to step aside, which let the router's "unrelated" be overruled by
+    evidence that never existed. Now the probe runs on every shelf, and what
+    web search changes is decided in `_screen` (tests/unit/test_web_by_default.py)."""
+    import inspect
+
     from graphrag.api.routers.query import _gate
 
-    container = SimpleNamespace(
-        settings=SimpleNamespace(retrieval=SimpleNamespace(min_relevance=0.5))
-    )
-    # service=None: probing would raise, so passing proves no probe ran.
-    assert await _gate(None, "weather in Paris?", container, "t", None, "", external=True)
+    assert "external" not in inspect.signature(_gate).parameters
 
 
 async def test_outside_tools_need_a_live_tool_and_the_shelf_switch(monkeypatch):

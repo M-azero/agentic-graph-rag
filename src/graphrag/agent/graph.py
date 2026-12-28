@@ -13,6 +13,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langgraph.prebuilt import create_react_agent
 
+from graphrag.agent.history import HistoryPrompt
 from graphrag.agent.live import ANSWER, LiveChannel, active_channel
 from graphrag.agent.presets import answer_instruction, canonical_preset
 from graphrag.agent.prompts import SYSTEM_PROMPT, external_tools_section
@@ -23,6 +24,7 @@ from graphrag.agent.tools import (
     build_tools,
     collect_sources,
     external_tools_allowed,
+    fresh_reading,
 )
 from graphrag.core.logging import get_logger
 from graphrag.core.messages import content_to_text as _text
@@ -243,6 +245,7 @@ class AgentSession:
         """
         with (
             collect_sources(self._shared_sink) as sink,
+            fresh_reading(),
             use_plan(self._plan),
             use_meter(self._meter),
         ):
@@ -491,11 +494,14 @@ class AgentRunner:
         chat = model or self._model
         tools = build_tools(self._ctx) + outside
         saver = self._checkpointer if remember else None
+        # Earlier turns go to the model as question and answer only; see
+        # `agent.history`. The saved conversation is unchanged.
+        system = HistoryPrompt(prompt)
         try:
-            agent = create_react_agent(chat, tools, prompt=prompt, checkpointer=saver)
+            agent = create_react_agent(chat, tools, prompt=system, checkpointer=saver)
         except TypeError:  # older langgraph uses state_modifier
             agent = create_react_agent(
-                chat, tools, state_modifier=prompt, checkpointer=saver
+                chat, tools, state_modifier=system, checkpointer=saver
             )
 
         # Value keeps `chat` alive alongside the agent — that is what makes the

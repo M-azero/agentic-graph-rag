@@ -75,8 +75,8 @@ AI_PURPOSE = (
 )
 EMAIL_PURPOSE = "Sends account emails (sign-up codes, password resets): your email address."
 SEARCH_PURPOSE = (
-    "Web search, when the assistant decides it needs it: the search words it writes "
-    "from your question, never your files."
+    "Web search, when the assistant decides it needs it: the search words it writes, "
+    "based on your question (they can include words from your documents, never whole files)."
 )
 DRIVE_PURPOSE = (
     "Google Drive import: only the files you pick in Google's own window. This "
