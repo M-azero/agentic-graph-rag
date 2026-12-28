@@ -95,8 +95,13 @@
 	# /.well-known/oauth-protected-resource/api/mcp, then for the issuer's
 	# /.well-known/oauth-authorization-server. Forwarded WITHOUT stripping —
 	# the API serves them at exactly these paths (graphrag/mcp/server.py).
-	# Nothing else under /.well-known is the API's, hence the narrow matcher.
-	@oauth_discovery path /.well-known/oauth-authorization-server* /.well-known/oauth-protected-resource*
+	#
+	# ALL of /.well-known goes to the API, not just those two: anything else
+	# there must be a plain 404, which the API gives. Left to the catch-all
+	# below it would get the app's index.html with a 200, and a client probing
+	# /.well-known/openid-configuration would try to read that page as JSON.
+	# (ACME challenges never reach this block: Caddy answers them itself.)
+	@oauth_discovery path /.well-known/*
 	handle @oauth_discovery {
 		reverse_proxy api:8000 {
 			header_up X-Real-IP {remote_host}
