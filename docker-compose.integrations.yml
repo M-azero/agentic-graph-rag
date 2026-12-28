@@ -85,9 +85,13 @@ services:
         limits: { cpus: "${GUARDRAILS_CPU_LIMIT:-1}", memory: "${GUARDRAILS_MEM_LIMIT:-512m}" }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
-      interval: 10s
+      # Every 30s once up, every 2s while starting: each check starts a Python
+      # process inside this container's CPU limit (see docker-compose.yml).
+      interval: 30s
       timeout: 5s
-      retries: 20
+      retries: 7
+      start_period: 60s
+      start_interval: 2s
 
   # ── llmlens observability platform (profile: observability) ────────────────
   llmlens-clickhouse:

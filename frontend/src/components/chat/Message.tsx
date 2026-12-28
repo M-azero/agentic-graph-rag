@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 
 import type { SafetyInfo, Source, TraceStep } from "../../api";
 import { stations } from "../../lib/run";
@@ -33,7 +33,7 @@ export interface Turn {
   local?: boolean;
 }
 
-export function Message({ turn }: { turn: Turn }) {
+function MessageView({ turn }: { turn: Turn }) {
   if (turn.role === "user") {
     return (
       <div className="flex justify-end">
@@ -102,6 +102,12 @@ export function Message({ turn }: { turn: Turn }) {
     </article>
   );
 }
+
+/** Memoized, because the chat page re-renders on every keystroke in the
+ *  composer and on every streamed frame, and each time every earlier message
+ *  re-rendered with it. Finished turns keep their object identity (only the
+ *  live, last one is replaced), so memo skips them all. */
+export const Message = memo(MessageView);
 
 /** One line on what the run is doing before the first word arrives. Read off
  *  the station that is working, so it is never a generic "thinking". */

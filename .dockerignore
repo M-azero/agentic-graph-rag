@@ -2,7 +2,8 @@
 #
 #   docker/Dockerfile        the API — needs pyproject.toml, README.md,
 #                            alembic.ini, src/, configs/, prompts/, migrations/,
-#                            docker/entrypoint.sh, integrations/llmlens/sdk
+#                            docker/entrypoint.sh, docker/deps_from_pyproject.py,
+#                            integrations/llmlens/sdk
 #   docker/Dockerfile.proxy  the proxy — needs frontend/ and admin/, which have
 #                            no common parent below the repo root
 #
