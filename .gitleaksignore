@@ -2,4 +2,6 @@
 # (commit:file:rule:line), as `gitleaks git -v` prints them.
 
 # A made-up key in the test that checks secrets are scrubbed from traces.
+4009e9c90d03e9d53056eb05185a0df3add87631:tests/unit/test_trace_recorder.py:generic-api-key:147
+# The same commit before main's history was rewritten: older branches still have it.
 146bb77e367f7e41c266d6e8930b011a5a57626c:tests/unit/test_trace_recorder.py:generic-api-key:147

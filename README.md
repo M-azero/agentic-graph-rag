@@ -86,22 +86,22 @@ What changed in the last two months, one entry per change, newest first.
   and statements it can't verify are corrected instead of the whole answer being
   withheld. This README was rewritten in the same change.
 - **27 Dec 2026 · Security fixes for all three web apps**
-  ([`e196321`](https://github.com/M-azero/agentic-graph-rag/commit/e196321))\
+  ([`88c97d8`](https://github.com/M-azero/agentic-graph-rag/commit/88c97d8))\
   Cleared all 45 Dependabot alerts: Vite 6.4.6 in the chat app, the admin console
   and the llmlens dashboard, react-router 7.18.8, es-toolkit 1.54 and patched
   build tools. Vite 6 was the smallest upgrade that fixed the critical dev-server
   advisory without code changes.
 - **27 Dec 2026 · Admin console updates**
-  ([`3dacdbb`](https://github.com/M-azero/agentic-graph-rag/commit/3dacdbb))\
+  ([`a8db460`](https://github.com/M-azero/agentic-graph-rag/commit/a8db460))\
   Eight minor and patch updates from Dependabot's weekly group: recharts,
   react-router-dom, fonts and the PostCSS toolchain.
 - **27 Dec 2026 · Quieter dependency PRs, steadier deploys**
-  ([`18b70a9`](https://github.com/M-azero/agentic-graph-rag/commit/18b70a9))\
+  ([`0d1c10e`](https://github.com/M-azero/agentic-graph-rag/commit/0d1c10e))\
   Major npm versions are now upgraded by hand, not through weekly pull requests
   that can only fail. The deploy health check now always looks at least once,
   which fixed a flaky deploy test.
 - **27 Dec 2026 · AI-app connectors, your own model keys, Drive import, evals and CI/CD**
-  ([`f846160`](https://github.com/M-azero/agentic-graph-rag/commit/f846160))\
+  ([`43aca35`](https://github.com/M-azero/agentic-graph-rag/commit/43aca35))\
   The largest release so far:
   - An MCP server with OAuth sign-in for Claude, ChatGPT and Gemini, and an MCP
     client for outside tools such as web search.
@@ -114,35 +114,35 @@ What changed in the last two months, one entry per change, newest first.
   Built so people can use their documents from the AI apps they already work in,
   and so every change is measured and shipped safely.
 - **4 Dec 2026 · Keep answering when a provider runs out of credit**
-  ([`5d2bdf2`](https://github.com/M-azero/agentic-graph-rag/commit/5d2bdf2))\
+  ([`4da9725`](https://github.com/M-azero/agentic-graph-rag/commit/4da9725))\
   A 402 "insufficient balance" now fails over to the next provider, like 401 and
   403, instead of ending a streamed answer.
 - **4 Dec 2026 · Questions about the whole collection, and upload progress that stays live**
-  ([`7442e4a`](https://github.com/M-azero/agentic-graph-rag/commit/7442e4a))\
+  ([`1001e3b`](https://github.com/M-azero/agentic-graph-rag/commit/1001e3b))\
   "What are these files about?" is now answered from community summaries
   instead of being refused. The live stream sends only new or changed steps
   (795 KB → 28 KB per question), and upload progress survives leaving the chat.
 - **4 Dec 2026 · Safer re-embedding**
-  ([`2374db8`](https://github.com/M-azero/agentic-graph-rag/commit/2374db8))\
+  ([`1201ce2`](https://github.com/M-azero/agentic-graph-rag/commit/1201ce2))\
   Re-embedding drops an empty vector table instead of marking it current, so an
   empty shelf can't fail on its next upload.
 - **4 Dec 2026 · Faster ingest, and DeepInfra for every model role**
-  ([`8c9bd15`](https://github.com/M-azero/agentic-graph-rag/commit/8c9bd15))\
+  ([`e2911d2`](https://github.com/M-azero/agentic-graph-rag/commit/e2911d2))\
   Uploads no longer slow down as a shelf grows:
   - Community summaries are reused when their cluster is unchanged.
   - OCR and extraction run in parallel, and graph writes are batched.
   - DeepInfra serves chat, extraction, OCR, embeddings and reranking.
   - `scripts/reembed.py` switches embedding models without re-uploading.
 - **4 Dec 2026 · Explore a run as a star map**
-  ([`40384a3`](https://github.com/M-azero/agentic-graph-rag/commit/40384a3))\
+  ([`ef79861`](https://github.com/M-azero/agentic-graph-rag/commit/ef79861))\
   The pipeline inspector draws each run as a radial tree that you can pan,
   zoom, fold open and replay.
 - **3 Dec 2026 · Housekeeping**
-  ([`4460398`](https://github.com/M-azero/agentic-graph-rag/commit/4460398))\
+  ([`bc0a718`](https://github.com/M-azero/agentic-graph-rag/commit/bc0a718))\
   This commit added a stray browser-test snapshot to the repository by mistake.
-  `f846160` removed it and git-ignores that folder.
+  `43aca35` removed it and git-ignores that folder.
 - **3 Dec 2026 · Nebula redesign with live token streaming**
-  ([`5399bf5`](https://github.com/M-azero/agentic-graph-rag/commit/5399bf5))\
+  ([`108dd39`](https://github.com/M-azero/agentic-graph-rag/commit/108dd39))\
   - A new visual design, with dark and light themes.
   - Answers stream token by token while each pipeline stage lights up, and the
     safety guard checks a streamed answer before it stands.
