@@ -332,6 +332,12 @@ a private knowledge base is the user's content.
 
 ## Accounts and sign-in
 
+**Sign-up.** The emailed code proves who owns the address, so the sign-up page
+sends the password along with the code, and that is the one the account gets.
+Anyone can type someone else's address into the form, but the password they
+chose stops counting once the owner enters the code. A client that sends only
+the code keeps the password from the latest sign-up.
+
 **Password reset.** `/forgot-password` emails a 6-digit code; `/reset-password`
 takes the code and a new password. It reuses the same `email_otps` table as
 verification, distinguished by a `purpose` column — every read and every
@@ -432,6 +438,23 @@ PY
 
 `sender: ConsoleSender` means the key isn't active — check `RESEND_API_KEY` and
 that you recreated the container.
+
+### A code never arrives
+
+Look the address up in the Resend dashboard under **Emails**. The API accepts a
+message before it knows whether it can be delivered, so nothing in the server's
+log shows these:
+
+- **Bounced** — the mailbox doesn't exist, nearly always a typo. Sign up again
+  with the right address.
+- **Suppressed** — the address bounced before, so Resend now drops everything
+  sent to it, and "Send a new code" cannot help. If the address is in fact
+  right, open that email in the dashboard and remove it from the suppression
+  list.
+- **Not listed** — nothing was sent. The address already has an account (sign
+  in, or reset the password), or it was a password reset for an address with no
+  verified account. The pages don't say which, so that nobody can use them to
+  find out who has an account.
 
 ## Why ingest runs inside the API
 
@@ -568,7 +591,7 @@ The admin area at `/admin` needs an account with the admin role.
    # or: docker compose exec api graphrag promote-admin you@example.com
    ```
    Restarting the API also auto-promotes `GRAPHRAG_ADMIN_EMAIL` once that account
-   exists.
+   has entered its emailed code.
 3. Go to `/admin` directly — e.g. `https://your.domain/admin`.
 
 There is deliberately **no link to the console from the chat app**. An operator

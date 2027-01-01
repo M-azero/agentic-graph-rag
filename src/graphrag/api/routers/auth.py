@@ -162,7 +162,9 @@ async def verify(
     container: Container = Depends(get_container),
 ) -> Me:
     try:
-        principal, token = await _require_accounts(accounts).verify(payload.email, payload.code)
+        principal, token = await _require_accounts(accounts).verify(
+            payload.email, payload.code, payload.password
+        )
     except AccountError as exc:
         raise HTTPException(
             status_code=400, detail={"code": exc.code, "message": str(exc)}

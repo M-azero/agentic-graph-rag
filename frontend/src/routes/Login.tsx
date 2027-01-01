@@ -7,7 +7,7 @@ import { safeNext, useAuth } from "../lib/auth";
 import { AuthLayout } from "./AuthLayout";
 
 export default function Login() {
-  const { me, signIn, loading } = useAuth();
+  const { me, signIn, loading, setPending } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [email, setEmail] = useState("");
@@ -49,6 +49,7 @@ export default function Login() {
       // An unverified account isn't a failed login — it's an unfinished
       // signup, so send them to the step they stopped at.
       if (err instanceof ApiError && err.code === "email_unverified") {
+        setPending({ email, password });
         navigate("/verify", { state: { email } });
         return;
       }

@@ -11,11 +11,15 @@ const RESEND_SECONDS = 45;
 export default function Verify() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { setMe } = useAuth();
+  const { setMe, pending, setPending } = useAuth();
   const passedEmail = (location.state as { email?: string } | null)?.email ?? "";
+  // Still in memory right after sign-up. A reload forgets it, and the form asks
+  // for it again.
+  const [remembered] = useState(pending?.email === passedEmail ? pending.password : "");
 
   const [email, setEmail] = useState(passedEmail);
   const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -40,7 +44,8 @@ export default function Verify() {
     setError("");
     setBusy(true);
     try {
-      setMe(await auth.verify(email, code));
+      setMe(await auth.verify(email, code, remembered || password));
+      setPending(null);
       navigate("/chat", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "That code is not valid.");
@@ -56,7 +61,14 @@ export default function Verify() {
     setNotice("");
     try {
       await auth.resend(email);
-      setNotice("A new code is on its way. The previous one no longer works.");
+      // Never "it's on its way": mail to an address that does not exist
+      // bounces, and the provider then drops everything sent to it. The server
+      // cannot say so here without revealing who has an account.
+      setNotice(
+        `New code requested for ${email}. The previous one no longer works. Nothing after ` +
+          "a few minutes? Check the address for a typo, look in spam, or sign in if you " +
+          "already have an account.",
+      );
       setCooldown(RESEND_SECONDS);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send a new code.");
@@ -67,9 +79,21 @@ export default function Verify() {
     <AuthLayout
       title="Check your email"
       subtitle={
-        email
-          ? `Enter the 6-digit code sent to ${email}.`
-          : "Enter your email and the 6-digit code we sent."
+        passedEmail ? (
+          <>
+            Enter the 6-digit code sent to{" "}
+            <strong className="break-words font-medium text-strong">{passedEmail}</strong>.{" "}
+            <Link
+              to="/signup"
+              state={{ email: passedEmail }}
+              className="whitespace-nowrap underline decoration-line/30 underline-offset-[3px] hover:text-strong"
+            >
+              Wrong address?
+            </Link>
+          </>
+        ) : (
+          "Enter your email and the 6-digit code we sent."
+        )
       }
       footer={
         <Link to="/login" className="font-medium text-strong underline decoration-line/30 underline-offset-[3px] hover:decoration-star">
@@ -107,6 +131,19 @@ export default function Verify() {
             required
           />
         </Field>
+
+        {!remembered && (
+          <Field label="Password" hint="At least 10 characters. You'll sign in with it.">
+            <Input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+              minLength={10}
+              required
+            />
+          </Field>
+        )}
 
         <Button
           type="submit"

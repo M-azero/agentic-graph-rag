@@ -120,6 +120,62 @@ async def test_signup_does_not_reveal_existing_accounts(db, email_sender):
     assert principal.email == EMAIL
 
 
+async def test_signing_up_first_does_not_keep_a_key_to_someone_elses_account(db, email_sender):
+    """Account pre-hijacking. A stranger registers the owner's address with a
+    password of their own and waits. The owner signs up later and enters the
+    emailed code; from then on only the owner's password may work."""
+    svc = _service(db, email_sender)
+    await svc.signup(EMAIL, "strangers-password")
+    await svc.signup(EMAIL, PASSWORD)
+    await svc.verify(EMAIL, email_sender.last_code(EMAIL))
+
+    principal, _token = await svc.login(EMAIL, PASSWORD)
+    assert principal.email == EMAIL
+    with pytest.raises(AccountError) as exc:
+        await svc.login(EMAIL, "strangers-password")
+    assert exc.value.code == "invalid_credentials"
+
+
+async def test_the_password_sent_with_the_code_is_the_one_that_counts(db, email_sender):
+    """The same attack aimed at the minute between the owner's sign-up and
+    their code: the stranger signs up *again*, so theirs is the newest password
+    on file. The one that arrives with the code still wins."""
+    svc = _service(db, email_sender)
+    await svc.signup(EMAIL, PASSWORD)
+    await svc.signup(EMAIL, "strangers-password")
+    await svc.verify(EMAIL, email_sender.last_code(EMAIL), PASSWORD)
+
+    principal, _token = await svc.login(EMAIL, PASSWORD)
+    assert principal.email == EMAIL
+    with pytest.raises(AccountError):
+        await svc.login(EMAIL, "strangers-password")
+
+
+async def test_a_wrong_code_sets_no_password(db, email_sender):
+    """Otherwise /auth/verify would be a way to set one without the code."""
+    svc = _service(db, email_sender)
+    await svc.signup(EMAIL, PASSWORD)
+    code = email_sender.last_code(EMAIL)
+    wrong = "000000" if code != "000000" else "111111"
+    with pytest.raises(AccountError):
+        await svc.verify(EMAIL, wrong, "strangers-password")
+    await svc.verify(EMAIL, code)
+    with pytest.raises(AccountError):
+        await svc.login(EMAIL, "strangers-password")
+    assert (await svc.login(EMAIL, PASSWORD))[0].email == EMAIL
+
+
+async def test_a_weak_password_does_not_use_up_the_code(db, email_sender):
+    svc = _service(db, email_sender, otp_max_attempts=1)
+    await svc.signup(EMAIL, PASSWORD)
+    code = email_sender.last_code(EMAIL)
+    with pytest.raises(AccountError) as exc:
+        await svc.verify(EMAIL, code, "short")
+    assert exc.value.code == "weak_password"
+    principal, _token = await svc.verify(EMAIL, code, PASSWORD)
+    assert principal.email == EMAIL
+
+
 async def test_weak_password_is_rejected(db, email_sender):
     svc = _service(db, email_sender)
     with pytest.raises(AccountError) as exc:
@@ -218,6 +274,23 @@ async def test_promoting_a_pending_account_also_activates_it(db, email_sender):
 
     principal, _token = await svc.login(EMAIL, PASSWORD)
     assert principal.is_admin
+
+
+async def test_startup_does_not_make_an_unverified_account_admin(db, email_sender):
+    """Startup promotes GRAPHRAG_ADMIN_EMAIL without anyone asking. Were a
+    pending account enough, whoever signed up with that address first would be
+    admin after the next restart, with no code and on their own password."""
+    svc = _service(db, email_sender)
+    await svc.signup(EMAIL, "strangers-password")
+    assert await svc.promote_admin(EMAIL, activate=False) is False
+    with pytest.raises(AccountError) as exc:
+        await svc.login(EMAIL, "strangers-password")
+    assert exc.value.code == "email_unverified"
+
+    # Once the address is proved, startup does promote it.
+    await svc.verify(EMAIL, email_sender.last_code(EMAIL), PASSWORD)
+    assert await svc.promote_admin(EMAIL, activate=False) is True
+    assert (await svc.login(EMAIL, PASSWORD))[0].is_admin
 
 
 async def test_promoting_an_unknown_address_reports_failure(db, email_sender):

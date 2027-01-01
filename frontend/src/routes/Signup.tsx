@@ -1,16 +1,24 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { auth } from "../api";
 import { Alert, Button, Field, Input } from "../components/ui";
+import { useAuth } from "../lib/auth";
 import { AuthLayout } from "./AuthLayout";
 
 const MIN_PASSWORD = 10;
 
 export default function Signup() {
   const navigate = useNavigate();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const location = useLocation();
+  const { pending, setPending } = useAuth();
+  // Filled in when the code step sent them back over a mistyped address, so
+  // fixing one letter does not mean typing everything again.
+  const passedEmail = (location.state as { email?: string } | null)?.email ?? "";
+  const [email, setEmail] = useState(passedEmail);
+  const [password, setPassword] = useState(
+    pending?.email === passedEmail ? pending.password : "",
+  );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -22,6 +30,7 @@ export default function Signup() {
     setBusy(true);
     try {
       await auth.signup(email, password);
+      setPending({ email, password });
       // The response is identical whether or not the address was already
       // registered, so the next step is the same either way.
       navigate("/verify", { state: { email } });

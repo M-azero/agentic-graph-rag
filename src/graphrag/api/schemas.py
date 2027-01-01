@@ -317,6 +317,9 @@ class SignupRequest(BaseModel):
 class VerifyRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=320)
     code: str = Field(..., min_length=4, max_length=12)
+    # Set on the account when the code is right; see `AccountService.verify`
+    # for why the one typed at sign-up is not enough.
+    password: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class EmailRequest(BaseModel):

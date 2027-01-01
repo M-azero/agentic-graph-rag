@@ -78,6 +78,23 @@ async def test_signup_verify_sets_a_hardened_session_cookie(client, email_sender
     assert "secure" not in raw.lower()
 
 
+async def test_the_password_sent_with_the_code_opens_the_account(client, email_sender):
+    """What the sign-up page does, over HTTP: a stranger registered the address
+    first, and the owner's password still ends up being the only one."""
+    stranger = "strangers-password"
+    await client.post("/auth/signup", json={"email": EMAIL, "password": stranger})
+    r = await client.post("/auth/verify", json={
+        "email": EMAIL, "code": email_sender.last_code(EMAIL), "password": PASSWORD,
+    })
+    assert r.status_code == 200, r.text
+
+    client.cookies.clear()
+    r = await client.post("/auth/login", json={"email": EMAIL, "password": stranger})
+    assert r.status_code == 401
+    r = await client.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert r.status_code == 200
+
+
 async def test_https_requests_get_a_secure_cookie(client, email_sender):
     """The mirror of the above: behind a TLS proxy the flag must be set."""
     await client.post("/auth/signup", json={"email": EMAIL, "password": PASSWORD})
