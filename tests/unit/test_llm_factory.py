@@ -95,7 +95,7 @@ def test_deepinfra_can_be_a_generative_reranker():
 
 # --- Cohere chat --------------------------------------------------------------
 # Cohere is the embeddings and rerank vendor; this is its *chat* surface, which
-# lives on a different path and exists so chains can reach a third vendor.
+# lives on a different path and exists so chains can reach a second vendor.
 
 def test_cohere_chat_uses_the_compatibility_path_not_the_native_one():
     """`/v1` is Cohere's native protocol and rejects the chat-completions shape.

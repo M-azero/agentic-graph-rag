@@ -245,11 +245,11 @@ to the next entry, transparently to the agent:
 
 ```yaml
 llm:
-  provider: deepseek
-  model: deepseek-v4-flash
+  provider: deepinfra
+  model: deepseek-ai/DeepSeek-V4-Flash
   fallbacks:
-    - { provider: deepinfra, model: deepseek-ai/DeepSeek-V3 }
-    - { provider: gemini,    model: gemini-3.5-flash }
+    - { provider: deepinfra, model: openai/gpt-oss-120b }
+    - { provider: cohere,    model: command-a-03-2025 }
   failover_max_failures: 2         # consecutive failures before a provider is benched
   failover_cooldown_seconds: 300   # how long it stays benched
 ```

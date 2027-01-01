@@ -25,7 +25,7 @@ DEEPINFRA_BASE_URL = "https://api.deepinfra.com/v1/openai"
 # Cohere speaks OpenAI on a SEPARATE path from its native API. The
 # /compatibility/v1 prefix is required — plain /v1 is the native protocol and
 # rejects the chat-completions shape. The embedder and reranker keep using the
-# native SDK; this is only for chat/vision, where it buys a third vendor on a
+# native SDK; this is only for chat/vision, where it buys a second vendor on a
 # key the deployment already holds.
 COHERE_BASE_URL = "https://api.cohere.ai/compatibility/v1"
 

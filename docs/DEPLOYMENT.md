@@ -76,11 +76,11 @@ profile chains providers per surface, and a call that fails moves to the next:
 
 | Surface | Vendors | Chain |
 | --- | --- | --- |
-| chat | 3 | `deepinfra` → `deepseek` → `deepinfra` → `cohere` |
-| extraction | 3 | `deepinfra` ×2 (V4-Flash-0731, then the preview id) → `deepseek` → `cohere` |
+| chat | 2 | `deepinfra` ×2 (DeepSeek-V4-Flash, then gpt-oss-120b) → `cohere` |
+| extraction | 2 | `deepinfra` ×2 (V4-Flash-0731, then the preview id) → `cohere` |
 | OCR | 3 + local | `deepinfra` ×2 → `cohere` → `gemini` → **`tesseract`** (no key) |
-| rerank | 3 | `deepinfra` (Qwen3-Reranker-8B) → `cohere` → `deepinfra` → `deepseek` |
-| guard judge | 3 | set in `GUARD_LLM_FALLBACKS` — see below |
+| rerank | 2 | `deepinfra` (Qwen3-Reranker-8B) → `cohere` → `deepinfra` |
+| guard judge | 2 | set in `GUARD_LLM_FALLBACKS` — see below |
 | embeddings | 1 | `deepinfra` (Qwen3-Embedding-8B) **only — deliberately no fallback** |
 
 DeepInfra is first in every chain. Embeddings have no second vendor, so a
@@ -105,9 +105,9 @@ docker compose exec -T api python scripts/preflight.py --vendors
 ```
 
 ```
-PASS  vendors  chat        3 vendors: deepseek, deepinfra, cohere
-PASS  vendors  guard       3 vendors: custom, cohere, deepseek
-SKIP  vendors  embeddings  cohere - single vendor by design
+PASS  vendors  chat        2 vendors: deepinfra, cohere
+PASS  vendors  guard       2 vendors: custom, cohere
+SKIP  vendors  embeddings  deepinfra - single vendor by design
 ```
 
 **The guard is the one where losing the provider is silent.** It fails open: if
@@ -146,8 +146,7 @@ cp .env.example .env
 #   GRAPHRAG_NEO4J_PASSWORD, GRAPHRAG_POSTGRES_PASSWORD  (before the first up!)
 #   DEEPINFRA_TOKEN      (every role's primary; embeddings have no fallback,
 #                         so required)
-#   COHERE_API_KEY       (rerank fallback + the third vendor elsewhere)
-#   DEEPSEEK_API_KEY     (second route to the chat/extraction model)
+#   COHERE_API_KEY       (the backup vendor for every other role)
 #   GUARD_LLM_API_KEY    (the guardrails judge — it has no env_file of its own)
 #   GUARD_LLM_FALLBACKS  (judge failover; without it the guard silently stops
 #                         screening when its one provider goes down)
@@ -171,7 +170,7 @@ question returns a 500. It exits non-zero only when a surface has *no* working
 provider, so a chain running on its second link doesn't block a deploy:
 
 ```
-PASS  chat        deepseek:deepseek-v4-flash
+PASS  chat        deepinfra:openai/gpt-oss-120b
 WARN  chat        gemini:gemini-3.5-flash      403 PERMISSION_DENIED ...
 PASS  chat        (chain)                      1/3 links healthy
 PASS  guardrails  cohere:command-a-03-2025     judge fallback configured
