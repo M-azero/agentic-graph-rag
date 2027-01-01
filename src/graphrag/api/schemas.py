@@ -64,13 +64,14 @@ class QueryRequest(BaseModel):
     stream: bool | None = None
     # Chat model id from the allowed list; unknown ids fall back to the default.
     model: str | None = Field(None, max_length=_MAX_MODEL_ID_CHARS)
-    # A study command: quiz, test, flashcards, summary, explain, plan, exam,
-    # predict or mock (graphrag/study.py). The server writes the instructions;
-    # `question` is what was typed ("/quiz cells 10 hard"), read only for its
-    # topic and option words.
+    # A study command: quiz, test, solve, mark, flashcards, summary, explain,
+    # plan, exam, predict or mock (graphrag/study.py). The server writes the
+    # instructions; `question` is what was typed ("/quiz cells 10 hard"), read
+    # only for its topic and option words. For mark it holds the answers.
     command: str | None = Field(None, max_length=20)
     # Options for API clients, over the words read from `question`: count,
-    # format, difficulty, length, level, days, minutes.
+    # format, difficulty, style (classical, past, mixed or mcq: how a paper is
+    # asked), length, level, days, minutes.
     options: dict[str, str | int] | None = None
 
     @field_validator("command")
@@ -90,7 +91,7 @@ class QueryRequest(BaseModel):
     def _known_options(cls, value: dict | None) -> dict | None:
         if not value:
             return None
-        keys = ("count", "format", "difficulty", "length", "level", "days", "minutes")
+        keys = ("count", "format", "difficulty", "style", "length", "level", "days", "minutes")
         return {
             k: (v if isinstance(v, int) else str(v)[:20])
             for k, v in value.items() if k in keys
@@ -288,6 +289,28 @@ class ShelfUpdate(BaseModel):
     external_tools: bool | None = None
 
 
+class ShelfPaper(BaseModel):
+    """One past exam paper, as it was read from the file."""
+
+    file: str
+    course: str = ""
+    lecturer: str = ""
+    year: str = ""
+    term: str = ""
+    kind: str = ""  # midterm, final, quiz
+    total_marks: float | None = None
+    questions: int = 0
+
+
+class ShelfPapers(BaseModel):
+    """The past papers a new exam on this shelf would be modelled on."""
+
+    papers: list[ShelfPaper] = []
+    # Documents nobody has looked at yet: POST /shelves/{id}/read-papers does.
+    unread: int = 0
+    reading: bool = False
+
+
 class ShelfDeleted(BaseModel):
     id: str
     chunks_removed: int = 0
@@ -420,6 +443,9 @@ class ThreadInfo(BaseModel):
     updated_at: str = ""
     # The shelf this conversation asks about; null is the default shelf.
     shelf_id: str | None = None
+    # An answer is being written in it right now. `GET /threads/{id}/live`
+    # follows that answer, `POST /threads/{id}/stop` stops it.
+    answering: bool = False
 
 
 class ThreadList(BaseModel):

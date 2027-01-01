@@ -1,5 +1,6 @@
 """Exam cards against a real database: read after ingest on exam shelves only,
-listed per shelf, and gone with their file."""
+listed per shelf, and gone with their file. And the practice questions of a
+conversation, found again when an answer to them arrives."""
 
 from __future__ import annotations
 
@@ -8,12 +9,15 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from langchain_core.messages import AIMessage
 from sqlalchemy import delete, func, select
 
+from graphrag.api.routers.query import _save_answer, _save_question, _save_turn
+from graphrag.api.routers.shelves import exam_papers
 from graphrag.db.engine import session_scope
-from graphrag.db.models import ExamPaper, File, Shelf, User
-from graphrag.exams.store import load_cards, read_file, read_shelf
+from graphrag.db.models import ExamPaper, File, Message, Shelf, Thread, User
+from graphrag.exams.store import last_practice, load_cards, read_file, read_shelf
 
 from .conftest import requires_db
 
@@ -140,3 +144,112 @@ async def test_one_account_never_sees_anothers_cards(db):
     assert len(await load_cards(db, owner, slug)) == 1
     # A shelf name nobody has reaches nothing, not the default shelf's files.
     assert await load_cards(db, owner, "no-such-shelf") == []
+
+
+async def test_the_page_is_told_which_papers_were_read(db):
+    owner, _, slug, files = await _setup(db, "Exams")
+    async with session_scope(db) as s:
+        shelf = (await s.execute(select(Shelf.id).where(Shelf.user_id == owner))).scalar_one()
+    user = SimpleNamespace(user_id=str(owner))
+    before = await exam_papers(str(shelf), user=user, db=db)
+    assert (before.papers, before.unread, before.reading) == ([], 2, False)
+
+    await read_file(_container(), db, files[0])
+    after = await exam_papers(str(shelf), user=user, db=db)
+    assert after.unread == 1
+    [paper] = after.papers
+    assert (paper.file, paper.lecturer, paper.year) == ("Final_2023.pdf", "Dr. Haddad", "2023")
+    assert (paper.kind, paper.total_marks, paper.questions) == ("final", 50, 1)
+
+    other, _, _, _ = await _setup(db, "Exams")
+    with pytest.raises(HTTPException) as refused:
+        await exam_papers(str(shelf), user=SimpleNamespace(user_id=str(other)), db=db)
+    assert refused.value.status_code == 404
+
+
+# -- the practice questions of a conversation ---------------------------------------------
+
+PRACTICE = "### Q1 · Problem · 5 marks\nFind x.\n\n> **Answer:** x = {x} [source: a.pdf]"
+
+
+async def _conversation(db, *turns: tuple[str, str, list | None]) -> str:
+    async with session_scope(db) as s:
+        user = User(email=f"{uuid.uuid4().hex[:8]}@example.com", password_hash="x",
+                    tenant_id=f"t-{uuid.uuid4().hex[:8]}", status="active")
+        s.add(user)
+        await s.flush()
+        thread = Thread(user_id=user.id, title="x")
+        s.add(thread)
+        await s.flush()
+        for role, content, sources in turns:
+            s.add(Message(thread_id=thread.id, role=role, content=content, sources=sources))
+            await s.flush()
+        return str(thread.id)
+
+
+async def test_answers_go_with_the_last_practice_questions(db):
+    passage = {"chunk_id": "c1", "source": "a.pdf", "snippet": "x is 5", "score": 0.9}
+    thread = await _conversation(
+        db,
+        ("assistant", PRACTICE.format(x=1), None),
+        ("assistant", PRACTICE.format(x=5), [passage]),
+        # Newer, and no practice: a report, a plain answer, somebody quoting one.
+        ("assistant", "# 3 of 5 marks\n\n### Question 1: 3 of 5", None),
+        ("assistant", "It says > **Answer:** in the notes.", None),
+        ("user", PRACTICE.format(x=9), None),
+    )
+    found = await last_practice(db, thread)
+    assert "x = 5" in found.text
+    assert [(c.source, c.text) for c in found.sources] == [("a.pdf", "x is 5")]
+
+
+async def test_answers_to_an_older_paper_are_marked_against_that_paper(db):
+    thread = await _conversation(
+        db,
+        ("assistant", "# Circuits\n\n" + PRACTICE.format(x=1), [{"source": "old.pdf"}]),
+        ("assistant", "# Circuits (2)\n\n" + PRACTICE.format(x=5), [{"source": "new.pdf"}]),
+    )
+    older = await last_practice(db, thread, "/mark Circuits\nQ1: x = 1")
+    assert "x = 1" in older.text and older.sources[0].source == "old.pdf"
+    newer = await last_practice(db, thread, "/mark Circuits (2)\nQ1: x = 5")
+    assert "x = 5" in newer.text and newer.sources[0].source == "new.pdf"
+    assert "x = 5" in (await last_practice(db, thread, "Q1: x = 5")).text
+    # The next paper does not take either name.
+    assert newer.titles == ("Circuits (2)", "Circuits")
+
+
+async def _title(db, thread: str) -> str:
+    async with session_scope(db) as s:
+        return (await s.get(Thread, uuid.UUID(thread))).title
+
+
+async def test_a_conversation_is_named_after_its_paper(db):
+    paper = "# Circuits: mock exam\n\n" + PRACTICE.format(x=5)
+    asked = "/mock Dr Haddad, Thevenin equivalents, 5 questions, hard, classical"
+
+    async def ask(name: str, question: str, answer: str) -> str:
+        thread = await _conversation(db)
+        async with session_scope(db) as s:
+            (await s.get(Thread, uuid.UUID(thread))).title = name
+        await _save_question(db, thread, question)
+        await _save_answer(db, thread, question, answer, [], "m")
+        return await _title(db, thread)
+
+    assert await ask("New chat", asked, paper) == "Circuits: mock exam"
+    # Renamed by a person, or not a paper: the name stays.
+    assert await ask("My revision", asked, paper) == "My revision"
+    assert await ask("New chat", "What is KCL?", "# KCL\n\nCurrents add up.") == "What is KCL?"
+    # The same over the API, where the whole turn is saved at once.
+    thread = await _conversation(db)
+    async with session_scope(db) as s:
+        (await s.get(Thread, uuid.UUID(thread))).title = "New chat"
+    await _save_turn(db, thread, asked, paper, [], "m")
+    assert await _title(db, thread) == "Circuits: mock exam"
+
+
+async def test_a_conversation_without_practice_has_none(db):
+    thread = await _conversation(db, ("user", "hi", None), ("assistant", "Hello.", None))
+    assert await last_practice(db, thread) is None
+    assert await last_practice(db, "not-a-thread") is None
+    assert await last_practice(db, None) is None
+    assert await last_practice(None, thread) is None

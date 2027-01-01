@@ -19,6 +19,25 @@ ChatGPT and Gemini.
 
 What changed in the last two months, one entry per change, newest first.
 
+- **1 Jan 2027 · Exams you work out on paper, and get marked**
+  ([#36](https://github.com/M-azero/agentic-graph-rag/pull/36))\
+  `/mock` and `/test` used to give a list of multiple-choice questions. Now they
+  write a complete new exam: planned from your past papers and your course, each
+  question with its situation, its data and parts to work through, drawn with
+  circuits, logic circuits, graphs, networks and tables. `/solve` sets problems
+  on one topic the same way. Every question is solved a second time before you
+  see it, and when two examiners can't agree on the result, the question is
+  written again. You answer under each question, in your own steps, and `/mark`
+  gives marks for the method as well as the result, says what was wrong and what
+  to revise. Ask for a hint and you get one, not the solution. A paper prints as
+  an exam sheet, with or without its solutions. An exam shelf opens with a panel
+  that shows all of this. Multiple choice is still there when you ask for it.
+- **1 Jan 2027 · An answer survives opening another chat**
+  ([#36](https://github.com/M-azero/agentic-graph-rag/pull/36))\
+  Opening a new chat, or reloading the page, used to kill the answer being
+  written in the old one. Answers now finish on the server whoever is watching.
+  The chat list shows which conversations are still answering and which have a
+  new answer, you can work in several at once, and Stop ends the one you mean.
 - **1 Jan 2027 · Only the emailed code opens an account**
   ([#35](https://github.com/M-azero/agentic-graph-rag/pull/35))\
   Anyone can type someone else's address into the sign-up form, and the password
@@ -228,12 +247,18 @@ retrieval is a decision, not a fixed pipeline.
   Writing, Teaching and Summarize.
 
 **Study tools**
-- "/" commands in the chat: quizzes in ten formats, practice tests with marks,
-  flashcards to flip or export for Anki and Quizlet, summaries, explanations and
-  study plans, all cited to the documents.
+- "/" commands in the chat: quizzes in ten formats, flashcards to flip or export
+  for Anki and Quizlet, summaries, explanations and study plans, all cited to
+  the documents.
+- New exams and problems to work out on paper, with circuits, graphs, logic,
+  networks, tables and programs, multi-part questions and a full marking scheme.
+  The methods come from your documents; every solution is worked out twice, and
+  a program recomputes the circuits and the sums.
+- Your written answers are marked step by step, method and result separately,
+  with what to revise next. Hints on the way, and a clean print of any paper.
 - Exam mode for shelves of past papers: every paper is read for its lecturer,
   year and questions, so the agent can show each lecturer's pattern, predict
-  likely questions with reasons, and write mock exams in their style.
+  likely questions with reasons, and write a whole new paper in their style.
 
 **Documents in, knowledge graph out**
 - PDF, Word, PowerPoint, Excel, CSV, JSON, HTML, plain text and images. Scanned
@@ -528,7 +553,7 @@ curl -X POST localhost:8000/query -H "Authorization: Bearer grk_…" \
 | --- | --- |
 | Ask | `POST /query` (streams over SSE by default; takes a preset and, on a new thread, a shelf) · `POST /compare` · `POST /search` (retrieval only, no LLM) |
 | Documents | `POST /ingest` (a path under `data/`, or an http(s) URL) · `POST /ingest/upload` · `GET /ingest/{job_id}` · `GET /ingest/{job_id}/events` (SSE) · `GET /ingest/files` · `DELETE /ingest/files/{file_id}` · `GET /ingest/drive-picker` |
-| Conversations and shelves | `/threads` · `/threads/{id}` · `/threads/{id}/messages` · `/shelves` · `/shelves/{id}` · `/shelves/presets` |
+| Conversations and shelves | `/threads` · `/threads/{id}` · `/threads/{id}/messages` · `GET /threads/{id}/live` (follow the answer being written, SSE) · `POST /threads/{id}/stop` · `/shelves` · `/shelves/{id}` · `/shelves/{id}/exam-papers` · `/shelves/presets` |
 | Account | `/auth/signup` · `/auth/verify` · `/auth/login` · `/auth/logout` · `/auth/me` · `/auth/limits` · `/auth/keys` · `/auth/sessions` · `/auth/forgot-password` · `/auth/reset-password` · `/auth/change-password` |
 | Own model key | `GET` · `PUT` · `PATCH` · `DELETE /auth/llm-key` · `POST /auth/llm-key/test` |
 | AI apps (MCP) | `/mcp` · `/oauth/register` · `/oauth/authorize` · `/oauth/token` · `/oauth/revoke` · `/oauth/connections` · `/.well-known/oauth-protected-resource` · `/.well-known/oauth-authorization-server` |

@@ -4,18 +4,25 @@ async `arun` that streams to a live channel when one is bound."""
 
 from __future__ import annotations
 
+import uuid
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
-from langgraph.errors import GraphRecursionError
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    HumanMessage,
+    RemoveMessage,
+    ToolMessage,
+)
+from langgraph.errors import ErrorCode, GraphRecursionError
 from langgraph.prebuilt import create_react_agent
 
 from graphrag.agent import finish
-from graphrag.agent.history import HistoryPrompt
+from graphrag.agent.history import HistoryPrompt, unfinished
 from graphrag.agent.live import ANSWER, LiveChannel, active_channel
 from graphrag.agent.presets import answer_instruction, canonical_preset
 from graphrag.agent.prompts import SYSTEM_PROMPT, external_tools_section
@@ -224,7 +231,9 @@ class AgentSession:
         system: str = "",
     ) -> None:
         self._agent = agent
-        self._input = {"messages": [HumanMessage(content=question)]}
+        # The id is given here so that a second try replaces the question in
+        # the saved conversation instead of repeating it (see `_arun_agent`).
+        self._input = {"messages": [HumanMessage(content=question, id=str(uuid.uuid4()))]}
         self._config = config
         self._meter = meter
         # The agent's own model and system message, for the closing call when
@@ -338,7 +347,7 @@ class AgentSession:
             trace_steps.AGENT_RUN, question=self._question()
         ) as s:
             try:
-                final = self._agent.invoke(self._input, self._config)
+                final = self._run_agent()
             except GraphRecursionError:
                 if self._model is None:
                     raise
@@ -362,10 +371,7 @@ class AgentSession:
             trace_steps.AGENT_RUN, question=self._question()
         ) as s:
             try:
-                if channel is None:
-                    final = await self._agent.ainvoke(self._input, self._config)
-                else:
-                    final = await self._astream_into(channel)
+                final = await self._arun_agent(channel)
             except GraphRecursionError:
                 # The even step limit should make this unreachable; kept so
                 # that a library change shows up as a closing answer and a log
@@ -377,6 +383,47 @@ class AgentSession:
                 if self._model is not None and finish.ran_out(final):
                     final = await self._aclose(final, channel, s, finish.GUARD)
             return self._traced(s, self._shape(final))
+
+    # -- a conversation whose last run was cut off --------------------------------
+
+    def _run_agent(self) -> dict:
+        try:
+            return self._agent.invoke(self._input, self._config)
+        except ValueError as exc:
+            gone = self._left_behind(exc, self._saved())
+            if not gone:
+                raise
+        self._agent.update_state(self._config, {"messages": gone}, as_node="agent")
+        return self._agent.invoke(self._input, self._config)
+
+    async def _arun_agent(self, channel: LiveChannel | None) -> dict:
+        """Run the agent. When it refuses the conversation because an earlier
+        run was cut off mid-search, take that run's loose ends out and run
+        again. Only then: looking first would read the whole saved
+        conversation twice for every question."""
+        try:
+            return await self._aonce(channel)
+        except ValueError as exc:
+            gone = self._left_behind(exc, await self._asaved())
+            if not gone:
+                raise
+        await self._agent.aupdate_state(self._config, {"messages": gone}, as_node="agent")
+        return await self._aonce(channel)
+
+    async def _aonce(self, channel: LiveChannel | None) -> dict:
+        if channel is None:
+            return await self._agent.ainvoke(self._input, self._config)
+        return await self._astream_into(channel)
+
+    @staticmethod
+    def _left_behind(exc: ValueError, saved: dict | None) -> list[RemoveMessage]:
+        """What to remove from the saved conversation, when that is what the
+        agent objected to."""
+        if ErrorCode.INVALID_CHAT_HISTORY.value not in str(exc):
+            return []
+        gone = unfinished((saved or {}).get("messages") or [])
+        log.warning("agent_conversation_mended", messages=len(gone))
+        return [RemoveMessage(id=m.id) for m in gone if m.id]
 
     # -- out of steps (see `agent.finish`) --------------------------------------
 
@@ -639,6 +686,20 @@ class AgentRunner:
         while len(self._agents) > _AGENT_CACHE_SIZE:
             self._agents.popitem(last=False)  # evict LRU
         return entry
+
+    async def remember(self, asked: str, answered: str, thread_id: str) -> None:
+        """Add a finished turn this agent did not answer to a conversation."""
+        if self._checkpointer is None:
+            return
+        _, agent, _ = self._agent_for(None, None, None)
+        try:
+            await agent.aupdate_state(
+                {"configurable": {"thread_id": thread_id}},
+                {"messages": [HumanMessage(content=asked), AIMessage(content=answered)]},
+                as_node="agent",
+            )
+        except Exception as exc:
+            log.warning("agent_turn_not_remembered", error=str(exc)[:200])
 
     def session(
         self,

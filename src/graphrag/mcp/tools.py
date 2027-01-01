@@ -54,6 +54,7 @@ WRITES_FROM_WEB = ToolAnnotations(
 
 _ID = re.compile(r"^(?P<slug>[a-z0-9-]{0,32}|~):(?P<chunk>[A-Za-z0-9_.:\-]{1,128})$")
 _STYLES = ("concise", "detailed", "technical", "eli5")
+_PAPER_QUESTIONS = "4"  # in a new exam paper, unless the caller says
 _background: set[asyncio.Task] = set()
 
 
@@ -326,11 +327,17 @@ class Tools:
         from graphrag.study import COMMANDS
 
         name = (mode or "").strip().lower()
-        if name not in COMMANDS:
-            raise ToolError("mode must be one of: " + ", ".join(COMMANDS))
+        # Marking needs the questions, and each call here stands on its own.
+        modes = [m for m in COMMANDS if m != "mark"]
+        if name not in modes:
+            raise ToolError("mode must be one of: " + ", ".join(modes))
+        given = {k: v for k, v in (options or {}).items() if v}
+        if name in ("mock", "test"):
+            # Every question is written and solved again while the app waits,
+            # and apps give up on a tool after a minute or so.
+            given.setdefault("count", _PAPER_QUESTIONS)
         return await self._answer(
-            "", shelf, None, command=name, topic=topic,
-            options={k: v for k, v in (options or {}).items() if v},
+            "", shelf, None, command=name, topic=topic, options=given,
         )
 
     async def _answer(
@@ -343,16 +350,18 @@ class Tools:
             outside_tools,
             run_question,
             shelf_exam_cards,
-            study_request,
         )
         from graphrag.limits import charge_message
+        from graphrag.study import study_request
 
         user, _, client_id = caller()
         self.throttle(user)
         ref = await self.shelf(user, shelf)
         preset, focus, meta = ref.preset, None, {"via": "mcp", "client": client_id[:64]}
+        job = None
         if command:
-            question, focus, _, preset = study_request(command, topic, options, ref.preset)
+            study = study_request(command, topic, options, ref.preset)
+            question, focus, preset, job = study.question, study.focus, study.preset, study.job
             meta["command"] = command
         state = self.state
         container = state.container
@@ -377,7 +386,7 @@ class Tools:
                 model=chosen.model, model_name=chosen.name,
                 meta=meta,
                 guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
-                focus=focus, exam_cards=cards,
+                focus=focus, exam_cards=cards, job=job,
             )
         except HTTPException as exc:
             raise ToolError(_reason(exc)) from None
@@ -593,22 +602,27 @@ def register(server, app) -> Tools:
           "Ready")
     async def study(
         mode: str, topic: str = "", shelf: str = "", count: str = "", format: str = "",
-        difficulty: str = "",
+        difficulty: str = "", style: str = "",
     ) -> AskOut:
         """Study material written from the user's documents, with citations.
-        `mode`: quiz, test (a full practice test with marks), flashcards (a
-        Front | Back | Source table), summary, explain, plan (a study plan),
-        exam (patterns in past exam papers, lecturer by lecturer), predict
-        (likely exam questions, with reasons) or mock (a new paper in a
-        lecturer's style). `topic`: what to cover, or a lecturer or course for
-        exam, predict and mock; empty for the whole shelf. `count`: how many
-        questions or cards. `format` (quiz): mcq, truefalse, fill, matching,
-        ordering, short, long, calc, case, mistake or mixed (default).
-        `difficulty`: easy, medium, hard or mixed. Show the result to the user
-        as it is; quiz answers are on the lines starting "Answer:"."""
+        `mode`: quiz, solve (problems to work out on paper, with circuits,
+        tables and graphs), test (a practice exam on the course), mock (a new
+        exam in the style of the past papers), flashcards (a Front | Back |
+        Source table), summary, explain, plan (a study plan), exam (patterns in
+        past exam papers, lecturer by lecturer) or predict (likely exam
+        questions, with reasons). `topic`: what to cover, or a lecturer or
+        course for exam, predict and mock; empty for the whole shelf. `count`:
+        how many questions or cards; an exam takes 15 to 30 seconds for each.
+        `format` (quiz): mcq, truefalse, fill, matching, ordering, short, long,
+        calc, case, mistake or mixed (default). `difficulty`: easy, medium,
+        hard or mixed. `style` (test and mock): classical (default, worked on
+        paper), past (like the past papers), mixed or mcq. Show the result to
+        the user as it is. Solutions are in the quotes starting "Answer:", so
+        offer to hide them. Blocks marked circuit, logic, plot or network
+        describe a drawing: redraw it, or show the block."""
         return await tools.study(
             mode, topic, shelf or None,
-            {"count": count, "format": format, "difficulty": difficulty},
+            {"count": count, "format": format, "difficulty": difficulty, "style": style},
         )
 
     @tool("list_documents", "List documents", READ_ONLY, "Listing documents", "Listed documents")

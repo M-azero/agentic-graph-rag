@@ -170,6 +170,8 @@ async def test_bobs_own_ids_open_nothing_for_alice(alice, bob):
     ids = bob.ids
     attempts = [
         ("GET", f"/threads/{ids['thread']}/messages", None),
+        ("GET", f"/threads/{ids['thread']}/live", None),
+        ("POST", f"/threads/{ids['thread']}/stop", None),
         ("PATCH", f"/threads/{ids['thread']}", {"title": "mine now"}),
         ("DELETE", f"/threads/{ids['thread']}", None),
         ("GET", f"/ingest/files?shelf_id={ids['shelf']}", None),

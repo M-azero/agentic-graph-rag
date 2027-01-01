@@ -22,6 +22,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 from graphrag import __version__
+from graphrag.api.live_answers import LiveAnswers
 from graphrag.api.ratelimit import RATE_LIMITED
 from graphrag.container import Container
 from graphrag.core.logging import get_logger
@@ -366,6 +367,8 @@ async def _lifespan(app: FastAPI):
 
     yield
 
+    # First, while everything a run still needs to let go of is there.
+    await app.state.live_answers.stop_all()
     await container.mcp_hub.aclose()
     await container.guardrails.aclose()
     if app.state.byok is not None:
@@ -447,6 +450,9 @@ def create_app(container: Container | None = None) -> FastAPI:
     app.state.trace_store = TraceStore(
         container.redis, ttl_seconds=container.settings.trace.ttl_seconds
     )
+    # Answers being written right now, each belonging to its conversation
+    # rather than to the connection that asked for it.
+    app.state.live_answers = LiveAnswers()
     app.state.users = {container.settings.tenancy.default_user}
     # Real instances are built in the lifespan, once the database engine exists.
     # Limits work without one (falling back to the shipped defaults), so that

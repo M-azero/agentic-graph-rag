@@ -445,6 +445,43 @@ class RouterCfg(BaseModel):
     timeout_s: float = 10.0
 
 
+class ExamsCfg(BaseModel):
+    """Writing exam papers and practice problems, and marking the answers
+    (`graphrag.exams.paper`, `graphrag.exams.marking`).
+
+    Each question costs three model calls: one writes it, one solves it again
+    without seeing the solution, one compares the two. Where those differ, two
+    more find out who is right, and one puts it right (`graphrag.exams.checking`).
+    A question with working comes to 10k to 25k tokens, a ticked one to 5k.
+    """
+
+    # The model that writes, checks and marks. None: the main `llm` with its
+    # fallbacks, at the temperatures and the token budget below.
+    llm: LLMCfg | None = None
+    # Warm enough that two papers on one topic are two papers.
+    write_temperature: float = 0.6
+    # Solving a question again and marking an answer want no variety at all.
+    check_temperature: float = 0.1
+    # Provider kwargs for that second examiner, over the model's own `extra`.
+    # One that may think first ({reasoning_effort: low} on DeepInfra) finds
+    # mistakes that it otherwise signs off.
+    check_extra: dict = Field(default_factory=dict)
+    # A question with a full marking scheme, or the working of the second
+    # examiner and the corrected scheme after it.
+    max_tokens: int = 8000
+    # Questions written (or checked) at the same time.
+    at_once: int = 4
+    timeout_s: float = 150.0  # one model call
+    # Solve every question again before it is shown. Off costs less than half,
+    # and lets wrong marking schemes through.
+    check: bool = True
+    # What a question with working may cost on average, and a ticked one a
+    # quarter of it. Once a paper has used that, no question is written or put
+    # right again: what the check did not finish is printed with a note. One
+    # paper in ten would otherwise use up a reader's whole day. 0: no limit.
+    question_tokens: int = Field(default=25_000, ge=0)
+
+
 class ObservabilityCfg(BaseModel):
     """The llmlens integration — trace every agent run to the llmlens server.
 
@@ -595,6 +632,7 @@ class Settings(BaseModel):
     # --- integrated feature projects (both off by default) ---
     safety: SafetyCfg = Field(default_factory=SafetyCfg)
     router: RouterCfg = Field(default_factory=RouterCfg)
+    exams: ExamsCfg = Field(default_factory=ExamsCfg)
     observability: ObservabilityCfg = Field(default_factory=ObservabilityCfg)
     trace: TraceCfg = Field(default_factory=TraceCfg)
     byok: ByokCfg = Field(default_factory=ByokCfg)

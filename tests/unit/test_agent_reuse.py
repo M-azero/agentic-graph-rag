@@ -10,6 +10,7 @@ import asyncio
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langgraph.checkpoint.memory import MemorySaver
 
 from graphrag.agent.graph import _AGENT_CACHE_SIZE, AgentRunner
 from graphrag.agent.tools import _collect, collect_sources
@@ -144,3 +145,30 @@ async def test_sources_survive_in_threads_the_way_langgraph_runs_sync_tools():
             None, lambda: ctx.run(_collect, [_chunk("from-thread")])
         )
         assert [c.chunk_id for c in sink.chunks] == ["from-thread"]
+
+
+# --------------------------------------------------------------------------
+# A turn the agent did not answer
+# --------------------------------------------------------------------------
+
+
+async def test_a_turn_done_elsewhere_is_remembered():
+    """A new exam paper or marked answers go round the agent. The next question
+    still has to know they happened ("and make the second one harder")."""
+    runner = _runner(checkpointer=MemorySaver())
+    await runner.remember("/mock circuits", "Q1: a divider", "t1")
+    await runner.remember("Q1: 8 V", "# 5 of 5 marks", "t1")
+    agent = runner.session("q", style="detailed")._agent
+    saved = (await agent.aget_state({"configurable": {"thread_id": "t1"}})).values["messages"]
+    assert [m.content for m in saved] == [
+        "/mock circuits", "Q1: a divider", "Q1: 8 V", "# 5 of 5 marks",
+    ]
+    # And the conversation goes on from there.
+    out = await agent.ainvoke(
+        {"messages": [("user", "thanks")]}, {"configurable": {"thread_id": "t1"}}
+    )
+    assert [m.content for m in out["messages"]][-2:] == ["thanks", "unused"]
+
+
+async def test_without_a_memory_there_is_nothing_to_keep():
+    await _runner().remember("a", "b", "t1")

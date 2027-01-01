@@ -236,6 +236,23 @@ router:
   history_turns: 6
   timeout_s: 10.0
 
+# --- Exam papers ---------------------------------------------------------------
+# /mock, /test and /solve write new exam questions: planned from the past papers
+# and the course, written one by one with a marking scheme, then solved a second
+# time before anybody sees them. /mark marks the answers. About 10k tokens a
+# question. See `src/graphrag/exams/paper.py`.
+exams:
+  llm: null                 # null = the main llm and its fallbacks
+  write_temperature: 0.6
+  check_temperature: 0.1
+  check_extra: {}           # provider kwargs for the second examiner
+  max_tokens: 8000
+  at_once: 4                # questions written at the same time
+  timeout_s: 150.0          # one model call
+  check: true               # solve every question again; off lets mistakes through
+  question_tokens: 25000    # a paper's tokens per written question, a ticked one a
+                            # quarter; then nothing is rewritten any more. 0 = no limit
+
 # --- llmlens observability (integrated feature — integrations/llmlens) --------
 # Off by default. When enabled, the agent's LangChain/LangGraph runs are traced
 # to the standalone llmlens server: prompts, latency, tokens, cost-per-user,

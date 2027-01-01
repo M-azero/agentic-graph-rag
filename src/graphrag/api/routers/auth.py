@@ -306,6 +306,7 @@ async def delete_account(
     from graphrag.db.engine import session_scope
     from graphrag.db.models import AuditLog
 
+    await request.app.state.live_answers.stop_all(user.user_id)
     report = await purge_user(db, container, user.user_id)
     if not report.rows_removed:
         raise HTTPException(

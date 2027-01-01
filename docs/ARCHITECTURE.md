@@ -132,6 +132,19 @@ redacted one is rewritten; the transcript stores only the final text. Because a
 reader may glimpse a draft the guard later withdraws, anything shaped like an
 e-mail address or a credential is masked before it leaves the process.
 
+**An answer belongs to its conversation, not to the connection that asked for
+it.** The run goes on to the end whoever is watching, and the finished answer is
+saved (`api/live_answers.py`). So a reader can open another chat, reload the page
+or lose the network and lose nothing: `GET /threads/{id}/live` follows the same
+run from its first word, and `GET /threads` says which conversations are
+answering. Closing the connection therefore no longer means "stop";
+`POST /threads/{id}/stop` does, and so does deleting the conversation, its shelf
+or the account. A conversation answers one question at a time, and an answer may
+take ten minutes at most. A question that names no conversation has nowhere to
+save its answer, so that run still ends when its reader leaves. The runs live in
+the API's memory, which works because the API is one process; a restart loses
+what was in flight, and the question stays in its conversation.
+
 **An unsupported answer is corrected, not withheld.** The output guard's
 groundedness judge can block an answer whose statements the evidence does not
 support. Harmful content and a leaked system prompt are always withheld. A
@@ -160,6 +173,61 @@ checks again in case it runs against an older guard. The router's replies also
 pass when the only other objection is "off topic", since declining an
 unrelated request is off-topic by definition. Harm, a leaked prompt and
 personal data still block them.
+
+## Exam papers
+
+A mock exam from the agent was ten multiple-choice questions. It could hardly be
+anything else: its reply is cut at a few thousand tokens, every number in it has
+to come from a passage, and boxes to tick are the easiest exam to write. So
+`/mock`, `/test`, `/solve` and `/mark` are jobs of their own in
+`src/graphrag/exams/`, next to the agent and not inside it. They go through the
+same input guard, limits, billing and live stream as any other message.
+
+A paper is made the way a real one is (`exams/paper.py`):
+
+1. **Plan.** The past papers on the shelf (each read once, when it was uploaded)
+   and the course passages become a plan: sections, topics, marks, and for each
+   question its situation, what is given and what is to be found.
+2. **Write.** Each question is written by a call of its own, side by side, from
+   the passages that teach its method, together with a marking scheme. The writer
+   works it out first, in a part that is not printed. Circuits, logic circuits,
+   graphs, networks and trees are written in a small text language that the page
+   draws and the server can solve (`exams/figures.py`).
+3. **Check.** A colleague solves the question without seeing the marking scheme
+   (`exams/checking.py`). A fault they find in the question itself is put right
+   first. Then a second examiner sets the two results side by side. Where they
+   differ, two rulings by an examiner who is not told whose result is whose have
+   to agree, and the values the program worked out from the figure have the last
+   word. What is wrong goes back to the writer with the colleague's working, is
+   written out again and compared once more. A question that is only
+   ticked is not repaired: the colleague judges every option, and either confirms
+   the one right answer or another question is written.
+4. **Print.** Numbers, marks and totals are added in code. Each finished question
+   is sent to the reader at once, in order.
+
+A question the examiners cannot agree on, or do not get to the end of, is written
+again with the reason, and the third time something else is asked on its topic.
+If that does not help either, it is printed with a note under its solution. The
+same happens when a paper has used its tokens (`exams.question_tokens`): nothing
+is rewritten any more, and what is still to be checked is checked without
+thinking first, which is where most tokens go. Without that limit, one paper of
+five questions once went round until it had cost a reader's whole day.
+
+The model is never asked whether a marking scheme is right, because it says yes,
+even with the right result next to it. It is asked for things it does reliably
+(solve this, compare these two, work this part out), and the program draws the
+conclusion.
+
+Methods come from the documents and are cited; situations and numbers are new,
+and the paper says so. That is why the output guard screens a paper for harm and
+personal data but not for groundedness.
+
+`/mark` compares written answers with the scheme printed with each question, part
+by part, and gives method marks (`exams/marking.py`). Ticked answers are marked
+by the program, and the marks are added up by it. Sums in the scheme and in the
+student's working are recomputed (`exams/arithmetic.py`) and handed to the
+examiner, since that is where models slip. Explaining a question or giving a
+hint is `exams/tutor.py`.
 
 ## Observing a run — the pipeline inspector
 

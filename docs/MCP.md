@@ -30,7 +30,7 @@ as a web search, on shelves whose owners allow it. See
 | `search` | Passages matching a query → `{results: [{id, title, url, text}]}` | ChatGPT's search shape |
 | `fetch` | One passage in full, with its neighbours | ChatGPT's fetch shape |
 | `ask` | A cited answer from the documents, or a plain "not covered" | Counts as one message |
-| `study` | Study material written by this server: quiz, test, flashcards, summary, explain, plan, and for past exam papers exam, predict, mock | Counts as one message |
+| `study` | Study material written by this server: quiz, solve, test, flashcards, summary, explain, plan, and for past exam papers exam, predict, mock | Counts as one message |
 | `list_documents` | Documents on a shelf and their status | |
 | `ingest_status` | Progress of an import | |
 | `usage` | Allowances and what has been used | |
@@ -70,9 +70,16 @@ shelf with `add_text` when the connection may add documents.
 
 The `study` tool is the other way round: this server writes the material, with
 the same instructions the web chat's "/" commands use, and the app shows it.
-It is the one to use for past exam papers: on a shelf in exam mode, `exam`
-reports each lecturer's pattern, `predict` gives the likely questions with
-reasons and a confidence, and `mock` writes a new paper in a lecturer's style.
+It is the one to use for exams. On a shelf in exam mode, `exam` reports each
+lecturer's pattern, `predict` gives the likely questions with reasons and a
+confidence, and `mock` writes a complete new paper in a lecturer's style. `test`
+writes one on the course itself, and `solve` sets problems on one topic. Their
+questions are meant to be worked out on paper, with circuits, graphs and tables,
+unless `style` says otherwise (`classical`, `past`, `mixed` or `mcq`). Every
+solution is worked out twice before it is sent, which takes about ten seconds a
+question, so a paper has four questions when `count` is left out: apps give up
+on a tool that takes much longer. Marking answers needs the questions and the
+answers in one conversation, so it is only in the web chat (`/mark`).
 
 Getting a prompt does no work on the server: no search, no model call. The
 app's model does the searching and writing, so a quiz written by someone's own

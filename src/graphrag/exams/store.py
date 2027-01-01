@@ -19,9 +19,12 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, select
 
 from graphrag.core.logging import get_logger
+from graphrag.core.types import RetrievedChunk
 from graphrag.db.engine import session_scope
-from graphrag.db.models import ExamPaper, File, Shelf
+from graphrag.db.models import ExamPaper, File, Message, Shelf
 from graphrag.exams.extract import read_paper
+from graphrag.exams.layout import is_practice, named_in, title
+from graphrag.exams.request import Practice
 
 log = get_logger(__name__)
 
@@ -30,6 +33,9 @@ _EXAM_NAME = re.compile(
     r"|امتحان|امتحانات|اختبار|اختبارات|نماذج",
     re.IGNORECASE,
 )
+
+# How many sets of practice questions back a message can name one.
+_SETS = 8
 
 # Papers read at once when a whole shelf is read: a handful of model calls in
 # flight, not one per file of a large shelf at the same moment.
@@ -44,9 +50,12 @@ def is_exam_shelf(preset: str | None, name: str | None) -> bool:
     return preset == "exam" or looks_like_exams(name)
 
 
-def _card_dict(row: ExamPaper, file_name: str) -> dict:
+def _card_dict(row: ExamPaper, file_name: str, path: str = "") -> dict:
     return {
         "file": file_name,
+        # What its passages are filed under, so a search result can be told
+        # apart: from a past paper, or from the course material.
+        "path": path,
         "course": row.course,
         "lecturer": row.lecturer,
         "year": row.year,
@@ -56,6 +65,57 @@ def _card_dict(row: ExamPaper, file_name: str) -> dict:
         "duration": row.duration,
         "questions": list(row.questions or []),
     }
+
+
+def question_count(card: dict) -> int:
+    """How many questions a past paper has, 1a and 1b counted once."""
+    asked = card.get("questions") or []
+    numbers = [re.match(r"\D*(\d+)", str(q.get("number") or "")) for q in asked]
+    return len({m.group(1) for m in numbers if m}) or len(asked)
+
+
+async def last_practice(db, thread_id: str | None, asked: str = "") -> Practice | None:
+    """The practice questions a message is about: those it names, or else the
+    last ones of its conversation. `thread_id` must already be known to be the
+    caller's. None when there are none, or they cannot be read."""
+    if db is None or not thread_id:
+        return None
+    try:
+        async with session_scope(db) as s:
+            rows = (
+                await s.execute(
+                    select(Message.id, Message.content)
+                    .where(
+                        Message.thread_id == uuid.UUID(thread_id),
+                        Message.role == "assistant",
+                        Message.content.contains("> **Answer:**", autoescape=True),
+                    )
+                    .order_by(Message.id.desc())
+                    .limit(_SETS)
+                )
+            ).all()
+            sets = [(ident, content) for ident, content in rows if is_practice(content)]
+            if not sets:
+                return None
+            ident, text = sets[named_in(asked, [content for _, content in sets])]
+            sources = (
+                await s.execute(select(Message.sources).where(Message.id == ident))
+            ).scalar_one_or_none()
+    except Exception as exc:
+        log.warning("practice_unavailable", error=str(exc)[:200])
+        return None
+    return Practice(
+        text,
+        sources=tuple(
+            RetrievedChunk(
+                chunk_id=str(s.get("chunk_id") or ""), text=str(s.get("snippet") or ""),
+                source=str(s.get("source") or ""), score=float(s.get("score") or 0),
+                retriever=str(s.get("retriever") or "vector"),
+            )
+            for s in sources or [] if isinstance(s, dict) and s.get("source")
+        ),
+        titles=tuple(t for _, content in sets if (t := title(content))),
+    )
 
 
 def _on_shelf(ids: list[uuid.UUID], include_null: bool):
@@ -91,14 +151,14 @@ async def load_cards(db, owner: uuid.UUID | None, slug: str | None) -> list[dict
         ids, include_null = await _shelf_scope(s, owner, slug)
         rows = (
             await s.execute(
-                select(ExamPaper, File.name)
+                select(ExamPaper, File.name, File.path)
                 .join(File, File.id == ExamPaper.file_id)
                 .where(ExamPaper.user_id == owner, ExamPaper.is_exam.is_(True))
                 .where(_on_shelf(ids, include_null))
                 .order_by(ExamPaper.year, File.name)
             )
         ).all()
-    return [_card_dict(row, name) for row, name in rows]
+    return [_card_dict(row, name, path) for row, name, path in rows]
 
 
 async def _file_and_shelf(db, file_id: str):

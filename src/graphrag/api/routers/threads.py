@@ -8,14 +8,19 @@ apart.
 
 A thread id is a UUID that belongs to a user. Every read and write checks
 ownership, so an id guessed or copied from elsewhere reaches nothing.
+
+An answer being written belongs to its conversation, not to the page that asked
+(`api/live_answers.py`): the list and the transcript say which conversations
+are being answered, and two routes here follow such an answer and stop it.
 """
 
 from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
+from sse_starlette.sse import EventSourceResponse
 
 from graphrag.api.deps import AuthUser, get_container, get_current_user, get_db
 from graphrag.api.schemas import (
@@ -54,13 +59,14 @@ def _user_uuid(user: AuthUser) -> uuid.UUID:
         ) from None
 
 
-def _shape(thread: Thread) -> ThreadInfo:
+def _shape(thread: Thread, answering: bool = False) -> ThreadInfo:
     return ThreadInfo(
         id=str(thread.id),
         title=thread.title,
         created_at=thread.created_at.isoformat() if thread.created_at else "",
         updated_at=thread.updated_at.isoformat() if thread.updated_at else "",
         shelf_id=str(thread.shelf_id) if thread.shelf_id else None,
+        answering=answering,
     )
 
 
@@ -85,6 +91,7 @@ async def _owned(s, thread_id: str, owner: uuid.UUID) -> Thread:
 
 @router.get("", response_model=ThreadList)
 async def list_threads(
+    request: Request,
     user: AuthUser = Depends(get_current_user),
     db=Depends(get_db),
 ) -> ThreadList:
@@ -97,7 +104,8 @@ async def list_threads(
                 .limit(200)
             )
         ).scalars().all()
-        return ThreadList(threads=[_shape(t) for t in rows])
+        answering = request.app.state.live_answers.answering(user.user_id)
+        return ThreadList(threads=[_shape(t, str(t.id) in answering) for t in rows])
 
 
 @router.post("", response_model=ThreadInfo)
@@ -157,6 +165,7 @@ async def rename_thread(
 @router.delete("/{thread_id}", response_model=Acknowledged)
 async def delete_thread(
     thread_id: str,
+    request: Request,
     user: AuthUser = Depends(get_current_user),
     db=Depends(get_db),
     container=Depends(get_container),
@@ -169,7 +178,12 @@ async def delete_thread(
     a counter of its own, so deleting cannot hand back spent messages."""
     owner = _user_uuid(user)
     async with session_scope(_require_db(db)) as s:
-        thread = await _owned(s, thread_id, owner)
+        found = str((await _owned(s, thread_id, owner)).id)
+    # An answer still being written would put its memory of the conversation
+    # back after it was deleted, so it is stopped first.
+    await request.app.state.live_answers.stop(user.user_id, found)
+    async with session_scope(db) as s:
+        thread = await _owned(s, found, owner)
         # The memory key is per shelf; a thread asked across several shelves
         # (or one whose shelf has since gone) is covered by trying them all.
         slugs = set(
@@ -193,21 +207,62 @@ async def _forget_thread(container, user: AuthUser, slugs, thread_id: str) -> No
     await forget(saver, [memory_key(user.tenant_id, slug, thread_id) for slug in sorted(slugs)])
 
 
+@router.get("/{thread_id}/live")
+async def watch_answer(
+    thread_id: str,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+    db=Depends(get_db),
+) -> EventSourceResponse:
+    """Follow the answer being written in a conversation: what it has said so
+    far, then the rest as it happens. The events are those of a streamed
+    `/query` (`api/streaming.py`), plus `stopped` when somebody stops it."""
+    async with session_scope(_require_db(db)) as s:
+        found = str((await _owned(s, thread_id, _user_uuid(user))).id)
+    answer = request.app.state.live_answers.get(user.user_id, found)
+    if answer is None:
+        raise HTTPException(
+            status_code=404, detail="Nothing is being answered in this conversation."
+        )
+    return EventSourceResponse(answer.watch())
+
+
+@router.post("/{thread_id}/stop", response_model=Acknowledged)
+async def stop_answer(
+    thread_id: str,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+    db=Depends(get_db),
+) -> Acknowledged:
+    """Stop the answer being written in a conversation. Its question stays;
+    no answer is saved. Stopping when nothing is running is not an error: the
+    answer may have finished while the request was on its way."""
+    async with session_scope(_require_db(db)) as s:
+        found = str((await _owned(s, thread_id, _user_uuid(user))).id)
+    stopped = await request.app.state.live_answers.stop(user.user_id, found)
+    return Acknowledged(message="Stopped." if stopped else "Nothing was being answered.")
+
+
 @router.get("/{thread_id}/messages", response_model=ThreadMessages)
 async def thread_messages(
     thread_id: str,
+    request: Request,
     user: AuthUser = Depends(get_current_user),
     db=Depends(get_db),
 ) -> ThreadMessages:
+    live = request.app.state.live_answers
     async with session_scope(_require_db(db)) as s:
         thread = await _owned(s, thread_id, _user_uuid(user))
+        # Asked before the transcript is read: an answer that finishes in
+        # between is then in the rows, or can still be followed, never neither.
+        answering = live.is_answering(user.user_id, str(thread.id))
         rows = (
             await s.execute(
                 select(Message).where(Message.thread_id == thread.id).order_by(Message.id)
             )
         ).scalars().all()
         return ThreadMessages(
-            thread=_shape(thread),
+            thread=_shape(thread, answering),
             messages=[
                 MessageInfo(
                     id=m.id,

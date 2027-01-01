@@ -171,6 +171,29 @@ The router adds one short model call to each message. On a first message it runs
 alongside the guard and the gate's probe, so it adds no waiting. On a follow-up,
 the probe waits for the router's standalone rewrite.
 
+## Exam papers (`exams`)
+
+`/mock`, `/test` and `/solve` write new exam questions with marking schemes, and
+`/mark` marks the answers. They run outside the agent, with calls of their own
+(see [`ARCHITECTURE.md`](ARCHITECTURE.md#exam-papers)).
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `exams.llm` | `null` | The model that writes, checks and marks. `null` uses the main `llm` and its fallbacks. Someone who picks a model in the chat, or brings their own key, gets that one. |
+| `exams.write_temperature` · `check_temperature` | `0.6` · `0.1` | Writing wants variety, or every paper on a topic is the same paper. Checking and marking want none. |
+| `exams.check_extra` | `{}` | Extra arguments for the model that checks, over its own `extra`. Production sets `{ reasoning_effort: low }`: a model that thinks first solves the question right more often. |
+| `exams.max_tokens` | `8000` | The reply budget of one call. Every model in the fallback chain has to accept it. |
+| `exams.at_once` | `4` | Model calls one paper makes at the same time. |
+| `exams.timeout_s` | `150` | When to give up on one call. |
+| `exams.check` | `true` | Solve every question a second time before it is shown. Off costs less than half, and the paper then says its solutions were not checked. |
+| `exams.question_tokens` | `25000` | What a question with working may cost on average, and a ticked one a quarter of it. Once a paper has used that much, nothing is rewritten any more, what is left is checked without thinking first, and the paper says which solution the check did not finish. `0` is no limit. |
+
+A question with working costs 10,000 to 25,000 tokens, about two ordinary
+answers, and a ticked one about 5,000. A paper of five written questions takes
+one to three minutes. The tokens count against the reader's limits like any other
+answer, so the default of 300,000 a day is about two such papers; the whole
+paper counts as one message.
+
 ## Authentication (`auth`)
 
 Off by default (dev). Turn on with `auth.enabled: true`:
@@ -282,7 +305,7 @@ but two things are worth knowing:
   changing the slug would strand everything stored under the old corpus.
 
 A **preset** is the job the assistant is doing with a shelf — one of `general`,
-`study`, `research`, `finance`, `legal`, `medical`, `code`, `business`,
+`study`, `exam`, `research`, `finance`, `legal`, `medical`, `code`, `business`,
 `writing`, `teaching`, `summary`. Each shelf stores the one it opens with; a
 request may override it per question.
 

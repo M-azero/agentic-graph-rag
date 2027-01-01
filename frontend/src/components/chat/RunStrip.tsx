@@ -15,7 +15,7 @@ import { Link } from "react-router-dom";
 import type { TraceStep } from "../../api";
 import { pulse, type Channel } from "../../lib/nebula";
 import { formatMs, type NodeState } from "../../lib/pipeline";
-import { spanOf, stations, tokensOf, type Station } from "../../lib/run";
+import { STOPPED, spanOf, stations, tokensOf, type Station } from "../../lib/run";
 import { StarMark } from "../ui";
 
 const LEGS = new Set(["vector", "graph", "keyword"]);
@@ -35,11 +35,14 @@ const STATE_WORD: Record<NodeState, string> = {
   skipped: "not needed",
 };
 
+const stateWord = (s: Station) => (s.readout === STOPPED ? STOPPED : STATE_WORD[s.state]);
+
 export function RunStrip({
   steps,
   finished,
   traceId,
   tool,
+  command,
   preview,
 }: {
   steps: TraceStep[];
@@ -49,12 +52,16 @@ export function RunStrip({
   preview?: boolean;
   /** The tool the agent chose most recently, for the agent's readout. */
   tool?: string;
+  /** The "/" command it answers: some take another path. */
+  command?: string;
 }) {
-  const all = stations(steps, finished);
+  const all = stations(steps, finished, command);
   const legs = all.filter((s) => LEGS.has(s.id));
-  const before = all.slice(0, all.findIndex((s) => s.id === "vector"));
-  const after = all.slice(all.findIndex((s) => s.id === "keyword") + 1);
-  const spine = [...before, null, ...after];
+  // Some runs search nothing: then there is no fan to draw.
+  const fan = legs.length ? all.indexOf(legs[0]) : all.length;
+  const before = all.slice(0, fan);
+  const after = all.slice(fan + legs.length);
+  const spine = legs.length ? [...before, null, ...after] : before;
 
   // Ignite the gas behind the page when a station starts working.
   const seen = useRef(new Map<string, NodeState>());
@@ -102,15 +109,18 @@ export function RunStrip({
             <StationStar
               key={s.id}
               station={s}
-              readout={s.id === "agent" ? humanTool(tool || s.readout) : s.readout}
+              readout={
+                s.id === "agent" && s.readout !== STOPPED ? humanTool(tool || s.readout) : s.readout
+              }
             />
           ),
         )}
       </ol>
-      {!preview && (
+      {/* Stopped in its first stage, a run has nothing to report. */}
+      {!preview && (!finished || ran > 0) && (
       <figcaption className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
         <span className="tabular">
-          {finished ? `${ran} stages` : "Working"}, {formatMs(span)}
+          {finished ? `${ran} ${ran === 1 ? "stage" : "stages"}` : "Working"}, {formatMs(span)}
           {tokens !== null && `, ${tokens.toLocaleString()} tokens`}
         </span>
         {traceId && finished && (
@@ -157,7 +167,7 @@ function StationStar({ station, readout }: { station: Station; readout: string }
         {station.state === "running" ? "" : readout}
       </span>
       <span className="sr-only">
-        {STATE_WORD[station.state]}
+        {stateWord(station)}
         {station.ms > 0 && `, ${formatMs(station.ms)}`}
       </span>
     </li>
@@ -169,8 +179,8 @@ function LegStar({ station }: { station: Station }) {
     <span className="flex h-[13px] items-center" title={`${station.label}: ${station.about}`}>
       <Star state={station.state} channel={station.channel} size="sm" />
       <span className="sr-only">
-        {station.label}: {STATE_WORD[station.state]}
-        {station.readout && `, ${station.readout}`}
+        {station.label}: {stateWord(station)}
+        {station.readout && station.readout !== STOPPED && `, ${station.readout}`}
       </span>
     </span>
   );

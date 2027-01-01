@@ -40,7 +40,8 @@ function group(threads: ThreadInfo[]): { label: string; items: ThreadInfo[] }[] 
 export function ThreadSidebar({
   threads,
   activeId,
-  liveId,
+  live,
+  unseen,
   loading,
   header,
   onSelect,
@@ -50,8 +51,10 @@ export function ThreadSidebar({
 }: {
   threads: ThreadInfo[];
   activeId: string | null;
-  /** The conversation an answer is streaming into right now. */
-  liveId?: string | null;
+  /** The conversations being answered right now: any number of them. */
+  live: ReadonlySet<string>;
+  /** The ones answered while another was open, and not read yet. */
+  unseen: ReadonlySet<string>;
   loading: boolean;
   /** Rendered above the list. The shelf picker goes here: it scopes the whole
    *  list, since a conversation belongs to exactly one shelf. */
@@ -96,7 +99,8 @@ export function ThreadSidebar({
               <ul className="space-y-px">
                 {items.map((thread) => {
                   const active = thread.id === activeId;
-                  const live = thread.id === liveId;
+                  const answering = live.has(thread.id);
+                  const answered = !answering && unseen.has(thread.id);
                   return (
                     <li key={thread.id} className="group relative">
                       <button
@@ -108,16 +112,26 @@ export function ThreadSidebar({
                           active
                             ? "bg-line/[0.09] font-medium text-strong"
                             : "text-body hover:bg-line/[0.05]",
+                          answered && "font-medium text-strong",
                         )}
                         title={thread.title}
                       >
-                        {live && (
+                        {(answering || answered) && (
                           <span
-                            className="h-1.5 w-1.5 shrink-0 animate-twinkle rounded-full bg-strong"
-                            aria-label="Answering"
+                            className={clsx(
+                              "h-1.5 w-1.5 shrink-0 rounded-full bg-strong",
+                              answering && "animate-twinkle",
+                            )}
+                            aria-hidden
                           />
                         )}
                         <span className="min-w-0 truncate">{thread.title}</span>
+                        {(answering || answered) && (
+                          // Said in words too: a dot alone does not tell which.
+                          <span className="ml-auto shrink-0 text-xs font-normal text-muted group-focus-within:hidden group-hover:hidden">
+                            {answering ? "answering" : "ready"}
+                          </span>
+                        )}
                       </button>
                       <button
                         type="button"

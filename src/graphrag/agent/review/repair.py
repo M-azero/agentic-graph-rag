@@ -129,10 +129,12 @@ async def repair_ungrounded(
     """
     if llm is None or not (answer or "").strip():
         return None
+    if len(answer) > _MAX_ANSWER_CHARS:
+        return None  # it would correct the first part and lose the rest
     prompt = REPAIR_PROMPT.format(
         passages=evidence_text(docs),
         question=sanitize_untrusted(question or "", 2000),
-        answer=answer[:_MAX_ANSWER_CHARS],
+        answer=answer,
         claims=_claims_text(claims),
         refusal=CLOSED_DOMAIN_REFUSAL,
     )

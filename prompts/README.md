@@ -33,6 +33,13 @@ directory. The first three are the tempting edit: telling the finance preset to
 reads as helpful and quietly dismantles the guarantee the rest of the prompt
 exists to make.
 
+A practice question breaks all three rules by nature: its situation and numbers
+have to be new, and its solution has to be worked out. So no preset writes one.
+`/mock`, `/test` and `/solve` go to `src/graphrag/exams/` instead, which has its
+own prompts, takes the methods from the documents and cites them, checks every
+sum and solution, and says on the paper that the questions are new. The `exam`
+preset only points there.
+
 ## File format
 
 YAML frontmatter, then the instruction body as Markdown.

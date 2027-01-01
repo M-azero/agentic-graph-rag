@@ -81,6 +81,27 @@ export interface ShelfInfo {
   external_tools?: boolean;
 }
 
+// A past exam paper, as it was read from its file. What the paper does not say
+// is an empty string.
+export interface ShelfPaper {
+  file: string;
+  course: string;
+  lecturer: string;
+  year: string;
+  term: string;
+  kind: string;
+  total_marks: number | null;
+  questions: number;
+}
+
+export interface ShelfPapers {
+  papers: ShelfPaper[];
+  // Documents nobody has checked for a past paper yet.
+  unread: number;
+  // They are being checked now.
+  reading: boolean;
+}
+
 // One outside service (web search, a wiki...) the operator offers. A shelf's
 // owner decides whether that shelf may use them.
 export interface OutsideToolServer {
@@ -109,6 +130,8 @@ export interface ThreadInfo {
   // Fixed when the conversation is created; the server ignores any other shelf
   // sent with a question on this thread.
   shelf_id: string | null;
+  /** An answer is being written in it right now, whoever asked for it. */
+  answering?: boolean;
 }
 
 export interface MessageInfo {
@@ -403,6 +426,9 @@ export const threads = {
   remove: (id: string) => request<{ ok: boolean }>(`/threads/${id}`, { method: "DELETE" }),
   messages: (id: string) =>
     request<{ thread: ThreadInfo; messages: MessageInfo[] }>(`/threads/${id}/messages`),
+  /** Stop the answer being written in it. Closing the stream does not: an
+   *  answer goes on without its reader. */
+  stop: (id: string) => request<Ack>(`/threads/${id}/stop`, { method: "POST" }),
 };
 
 // -- shelves ------------------------------------------------------------------
@@ -434,6 +460,8 @@ export const shelves = {
       `/shelves/${id}`,
       { method: "DELETE" },
     ),
+  // The past papers a new exam would follow.
+  examPapers: (id: string) => request<ShelfPapers>(`/shelves/${id}/exam-papers`),
   // Exam shelves: read the past papers added before the shelf was one. Runs
   // in the background; `files` is how many will be looked at.
   readPapers: (id: string) =>
@@ -619,10 +647,16 @@ function parseEvent(raw: string): { event: string; data: string } {
  *  The server ends lines with CRLF (sse-starlette's default), so frames are
  *  split only after normalising line endings — splitting raw text on "\n\n"
  *  never matches "\r\n\r\n", and every frame would wait for the stream to
- *  close. A trailing "\r" is held back: its "\n" may be in the next chunk. */
+ *  close. A trailing "\r" is held back: its "\n" may be in the next chunk.
+ *
+ *  `quietMs` gives up on a stream that says nothing for that long. The server
+ *  sends a heartbeat every 15 seconds, so silence means the connection is dead
+ *  even when nobody closed it: a laptop that slept, a phone that changed
+ *  networks. Without it such a read waits for ever. */
 async function readEvents(
   res: Response,
   onEvent: (event: string, data: string) => void,
+  quietMs?: number,
 ): Promise<void> {
   // An error response is JSON, not a stream: run it through the same handling
   // every other call uses so a 429 still carries its quota detail.
@@ -651,13 +685,25 @@ async function readEvents(
   };
 
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await beforeQuiet(reader.read(), quietMs, () => void reader.cancel());
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     flush(false);
   }
   buffer += decoder.decode();
   flush(true);
+}
+
+function beforeQuiet<T>(work: Promise<T>, ms: number | undefined, giveUp: () => void): Promise<T> {
+  if (!ms) return work;
+  let timer = 0;
+  const quiet = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => {
+      reject(new Error("The connection went quiet."));
+      giveUp();
+    }, ms);
+  });
+  return Promise.race([work, quiet]).finally(() => window.clearTimeout(timer));
 }
 
 export interface TraceHandlers {
@@ -688,6 +734,9 @@ export async function traceQuery(
 
 // -- the live answer ------------------------------------------------------------
 
+/** Two heartbeats missed and some room: the stream is dead. */
+const QUIET_MS = 40_000;
+
 /** What a run settled on. Always wins over whatever was streamed. */
 export interface LiveFinal {
   answer: string;
@@ -710,21 +759,28 @@ export interface LiveHandlers {
   /** The whole current draft, when masking had to rewrite text already sent. */
   onReplace?: (text: string) => void;
   onFinal: (final: LiveFinal) => void;
+  /** The run failed; `message` is fit to show. */
+  onError: (message: string) => void;
+  /** Somebody stopped it: this page, another one, or the chat's deletion. */
+  onStopped: () => void;
 }
 
-/** Ask a question and stream the run. Resolves when the stream ends; rejects
- *  on an `error` event or a non-2xx response (a 429 carries its limit). */
+export interface LiveQuestion {
+  question: string;
+  preset: string;
+  model?: string;
+  shelf_id?: string | null;
+  /** A study command (quiz, flashcards, mock...): the server writes the
+   *  instructions, and `question` is what was typed. */
+  command?: string;
+}
+
+/** Ask a question and stream the run. Resolves when the stream ends, however
+ *  the run did (a stream that ends without `onFinal`, `onError` or `onStopped`
+ *  was cut); rejects on a non-2xx response (a 429 carries its limit) or when
+ *  the connection fails. */
 export async function askLive(
-  body: {
-    question: string;
-    preset: string;
-    thread_id: string;
-    model?: string;
-    shelf_id?: string | null;
-    /** A study command (quiz, flashcards, mock...): the server writes the
-     *  instructions, and `question` is what was typed. */
-    command?: string;
-  },
+  body: LiveQuestion & { thread_id: string },
   handlers: LiveHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -745,7 +801,25 @@ export async function askLive(
     }),
     signal,
   });
-  let failure: string | null = null;
+  await relay(res, handlers);
+}
+
+/** Follow an answer already being written in a conversation, from its first
+ *  word. Rejects with a 404 when nothing is. */
+export async function followLive(
+  threadId: string,
+  handlers: LiveHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API}/threads/${encodeURIComponent(threadId)}/live`, {
+    credentials: "include",
+    headers: headers({ Accept: "text/event-stream" }),
+    signal,
+  });
+  await relay(res, handlers);
+}
+
+async function relay(res: Response, handlers: LiveHandlers): Promise<void> {
   await readEvents(res, (event, data) => {
     switch (event) {
       case "step":
@@ -767,11 +841,13 @@ export async function askLive(
         handlers.onFinal(JSON.parse(data) as LiveFinal);
         break;
       case "error":
-        failure = data || "The answer failed.";
+        handlers.onError(data || "The answer failed.");
+        break;
+      case "stopped":
+        handlers.onStopped();
         break;
     }
-  });
-  if (failure) throw new Error(failure);
+  }, QUIET_MS);
 }
 
 // -- an ingest, as it happens ---------------------------------------------------

@@ -199,6 +199,7 @@
   .prose-answer {
     @apply text-base leading-[1.65] text-body;
     max-width: 68ch;
+    margin-inline-end: auto; /* an Arabic text starts at the right edge */
   }
   .prose-answer > * + * {
     @apply mt-3.5;
@@ -212,14 +213,17 @@
   .prose-answer h1 { @apply text-lg; }
   .prose-answer h2 { @apply text-base; }
   .prose-answer h3 { @apply text-sm text-muted; }
-  .prose-answer ul { @apply list-disc space-y-1.5 pl-5; }
-  .prose-answer ol { @apply list-decimal space-y-1.5 pl-5; }
+  .prose-answer ul { @apply list-disc space-y-1.5 ps-5; }
+  .prose-answer ol { @apply list-decimal space-y-1.5 ps-5; }
   .prose-answer li::marker { color: rgb(var(--ink-muted)); }
   .prose-answer a { @apply text-strong underline decoration-line; }
   .prose-answer a:hover { text-decoration-color: rgb(var(--star)); }
   .prose-answer strong { @apply font-semibold text-strong; }
   .prose-answer blockquote {
     @apply rounded-md bg-plate-2 px-3.5 py-2.5 text-muted;
+  }
+  .prose-answer blockquote > * + * {
+    @apply mt-2.5;
   }
   .prose-answer code {
     @apply rounded bg-plate-2 px-1 py-0.5 font-mono text-[0.88em] text-strong;
@@ -230,13 +234,46 @@
   .prose-answer pre code {
     @apply bg-transparent p-0 text-sm leading-relaxed;
   }
+  .prose-answer .source-note {
+    @apply text-[0.84em] text-muted;
+  }
+
+  /* A formula on a line of its own scrolls rather than widening the page. */
+  .prose-answer .maths-display {
+    @apply block overflow-x-auto overflow-y-hidden py-1.5;
+  }
+  /* Maths and drawings run left to right inside an Arabic text too. */
+  .prose-answer .katex {
+    @apply text-strong;
+    font-size: 1.1em;
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+  .prose-answer .katex-display {
+    @apply my-0;
+  }
+  /* KaTeX makes a line as tall as its fractions and no taller, so those of two
+     lines would touch. */
+  .prose-answer .katex .strut {
+    margin-top: 0.3em;
+  }
+
+  /* A drawn figure sits on a plate of its own, so its ink has one known
+     ground. Inside a card it is already on one. */
+  .prose-answer .figure {
+    @apply rounded-lg border border-line/10 bg-plate p-4;
+    direction: ltr;
+  }
+  .plate .prose-answer .figure {
+    @apply rounded-none border-0 bg-transparent p-0;
+  }
   .prose-answer table {
     @apply block w-full overflow-x-auto border-collapse text-sm;
     font-variant-numeric: tabular-nums;
   }
   .prose-answer th,
   .prose-answer td {
-    @apply border-b border-line/10 px-3 py-2 text-left align-top;
+    @apply border-b border-line/10 px-3 py-2 text-start align-top;
   }
   .prose-answer th { @apply font-semibold text-strong; }
 
@@ -248,6 +285,92 @@
   .hljs-string, .hljs-attr { @apply text-body; }
   .hljs-number, .hljs-built_in { @apply text-strong; }
   .hljs-title, .hljs-section { @apply font-semibold text-strong; }
+}
+
+/* A paper on its way to the printer (components/chat/PrintSheet.tsx). Until it
+   prints it is laid out off the page, so that its fonts are fetched; then it
+   is all there is. Ink on white, whatever the theme of the page. */
+@layer components {
+  .print-sheet {
+    --void: 255 255 255;
+    --plate: 255 255 255;
+    --plate-2: 255 255 255;
+    --line: 0 0 0;
+    --ink-strong: 0 0 0;
+    --ink-body: 0 0 0;
+    --ink-muted: 64 64 64;
+    --star: 0 0 0;
+    position: fixed;
+    left: -10000px;
+    top: 0;
+    width: 178mm;
+    visibility: hidden;
+    color: #000;
+    font-size: 11pt;
+    line-height: 1.5;
+    color-scheme: light;
+  }
+  .print-sheet header {
+    border-bottom: 1px solid #000;
+    padding-bottom: 4mm;
+  }
+  .print-sheet h1 { @apply display text-2xl; }
+  .print-sheet h2 { @apply mt-8 text-lg font-semibold; }
+  .print-sheet h3, .print-sheet h4 { @apply font-semibold; }
+  .print-sheet header p { @apply mt-1; }
+  .print-sheet .print-name {
+    border-bottom: 1px solid rgb(0 0 0 / 0.4);
+    margin-top: 6mm;
+    width: 80mm;
+  }
+  .print-sheet .print-heading {
+    @apply mb-1 mt-7 flex justify-between gap-6;
+  }
+  .print-sheet .prose-answer {
+    max-width: none;
+    font-size: inherit;
+    line-height: inherit;
+  }
+  .print-sheet ul:not(.prose-answer *) { @apply mt-3 space-y-1.5; }
+  .print-sheet .prose-answer table { display: table; }
+  .print-sheet .prose-answer :is(th, td) { border: 1px solid rgb(0 0 0 / 0.55); }
+  .print-sheet .prose-answer .figure { border: 0; padding: 2mm 0; }
+  .print-sheet .prose-answer pre { white-space: pre-wrap; }
+  .print-sheet .print-solution {
+    border-top: 1px solid rgb(0 0 0 / 0.4);
+    margin-top: 4mm;
+    padding-top: 3mm;
+  }
+  .print-sheet .print-line {
+    border-bottom: 1px solid rgb(0 0 0 / 0.28);
+    height: 9mm;
+  }
+}
+
+@media print {
+  @page {
+    margin: 16mm;
+  }
+  html:has(.print-sheet),
+  html:has(.print-sheet) body {
+    height: auto;
+    background: #fff;
+    color-scheme: light;
+  }
+  body:has(.print-sheet) > :not(.print-sheet) {
+    display: none;
+  }
+  .print-sheet {
+    position: static;
+    width: auto;
+    visibility: visible;
+  }
+  .print-sheet :is(h1, h2, h3, h4, .print-heading) {
+    break-after: avoid;
+  }
+  .print-sheet :is(.print-question, .figure, li, tr, .katex-display) {
+    break-inside: avoid;
+  }
 }
 
 /* Referenced by the reduced-motion rules above; declared here because Tailwind

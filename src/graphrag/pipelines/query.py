@@ -132,6 +132,20 @@ class QueryService:
             output_tokens=tokens_out,
         )
 
+    async def remember(
+        self,
+        asked: str,
+        answered: str,
+        thread_id: str = "default",
+        user_id: str | None = None,
+        shelf: str | None = None,
+    ) -> None:
+        """Keep a turn that went round the agent (an exam paper, marked
+        answers) in the conversation's memory, so the next question to the
+        agent knows it happened. Never raises: the answer already shipped."""
+        tenant = self._c.tenant(user_id, shelf)
+        await tenant.agent.remember(asked, answered, f"{tenant.corpus}:{thread_id}")
+
     def search(
         self,
         query: str,

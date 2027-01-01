@@ -83,11 +83,17 @@ async def revise(
     that was already paid for, and a failed repair must not cost the user the
     answer they would otherwise have received.
     """
+    if len(draft or "") > _MAX_DRAFT_CHARS:
+        # The reviser would see its first part and rewrite that, and the rest of
+        # a long quiz would be gone. Only the invented citations come out.
+        if report.fabricated:
+            return strip_fabricated(draft, report.fabricated), FLAGGED
+        return draft, OK
     names = sorted(available)[:_MAX_SOURCES]
     prompt = REVISE_PROMPT.format(
         available="\n".join(f"- {n}" for n in names) or "(none)",
         problems=_problems(report, verdict),
-        draft=(draft or "")[:_MAX_DRAFT_CHARS],
+        draft=draft or "",
     )
     try:
         revised = (await _write(llm, prompt, config or {})).strip()

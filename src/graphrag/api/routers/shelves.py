@@ -17,7 +17,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import delete, func, select
 
 from graphrag.agent.presets import canonical_preset, preset_options
@@ -29,6 +29,8 @@ from graphrag.api.schemas import (
     ShelfDeleted,
     ShelfInfo,
     ShelfList,
+    ShelfPaper,
+    ShelfPapers,
     ShelfUpdate,
 )
 from graphrag.container import Container
@@ -229,6 +231,53 @@ def _starting_preset(asked: str | None, name: str) -> str:
 _READING: set[tuple[str, str]] = set()
 
 
+async def _unread(s, shelf: Shelf, owner: uuid.UUID) -> int:
+    """How many documents of a shelf have not been looked at for an exam."""
+    from graphrag.db.models import ExamPaper
+
+    on_shelf = File.shelf_id == shelf.id
+    if shelf.is_default:
+        on_shelf = on_shelf | File.shelf_id.is_(None)
+    return (
+        await s.execute(
+            select(func.count()).select_from(File).where(
+                File.user_id == owner, File.status == "ingested", on_shelf,
+                ~File.id.in_(select(ExamPaper.file_id)),
+            )
+        )
+    ).scalar_one()
+
+
+@router.get("/{shelf_id}/exam-papers", response_model=ShelfPapers)
+async def exam_papers(
+    shelf_id: str,
+    user: AuthUser = Depends(get_current_user),
+    db=Depends(get_db),
+) -> ShelfPapers:
+    """The past exam papers read on a shelf, oldest first, and how many of its
+    documents are still unread."""
+    from graphrag.exams.store import load_cards, question_count
+
+    owner = _require_account(user)
+    _require_db(db)
+    if shelf_id == "default":
+        shelf_id = str((await ensure_default(db, owner)).id)
+    async with session_scope(db) as s:
+        shelf = await _owned(s, shelf_id, owner)
+        slug, unread = shelf.slug, await _unread(s, shelf, owner)
+    return ShelfPapers(
+        papers=[
+            ShelfPaper(
+                file=card["file"], course=card["course"] or "", lecturer=card["lecturer"] or "",
+                year=str(card["year"] or ""), term=card["term"] or "", kind=card["kind"] or "",
+                total_marks=card["total_marks"], questions=question_count(card),
+            )
+            for card in await load_cards(db, owner, slug)
+        ],
+        unread=unread, reading=(str(owner), slug) in _READING,
+    )
+
+
 @router.post("/{shelf_id}/read-papers", status_code=202)
 async def read_papers(
     shelf_id: str,
@@ -241,7 +290,6 @@ async def read_papers(
     background. Papers uploaded to an exam shelf are read as they arrive; this
     is for those added before the shelf became one. Returns how many files
     will be looked at."""
-    from graphrag.db.models import ExamPaper
     from graphrag.exams.store import is_exam_shelf, read_shelf
 
     owner = _require_account(user)
@@ -255,20 +303,7 @@ async def read_papers(
             raise HTTPException(
                 status_code=400, detail="Switch this shelf to Exam prep mode first."
             )
-        slug, key = shelf.slug, shelf.id
-        on_shelf = (
-            File.shelf_id == key
-            if not shelf.is_default
-            else (File.shelf_id == key) | File.shelf_id.is_(None)
-        )
-        waiting = (
-            await s.execute(
-                select(func.count()).select_from(File).where(
-                    File.user_id == owner, File.status == "ingested", on_shelf,
-                    ~File.id.in_(select(ExamPaper.file_id)),
-                )
-            )
-        ).scalar_one()
+        slug, waiting = shelf.slug, await _unread(s, shelf, owner)
     job = (str(owner), slug)
     if waiting and job not in _READING:
         _READING.add(job)
@@ -327,6 +362,7 @@ async def update_shelf(
 @router.delete("/{shelf_id}", response_model=ShelfDeleted)
 async def delete_shelf(
     shelf_id: str,
+    request: Request,
     user: AuthUser = Depends(get_current_user),
     container: Container = Depends(get_container),
     db=Depends(get_db),
@@ -358,6 +394,8 @@ async def delete_shelf(
             await s.execute(select(File.path).where(File.shelf_id == key))
         ).scalars().all()
 
+    # Nothing may still be reading the shelf while it is taken apart.
+    await request.app.state.live_answers.stop_all(user.user_id, shelf=slug)
     removed = _purge_shelf_storage(container, user.tenant_id, slug)
 
     async with session_scope(db) as s:
