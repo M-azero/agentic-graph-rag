@@ -98,9 +98,13 @@ class LiveChannel:
     # -- reading (the stream) --------------------------------------------------
 
     async def get(self, timeout: float) -> LiveEvent | None:
-        """The next event, or None if nothing arrives within `timeout`."""
+        """The next event, or None if nothing arrives within `timeout`.
+
+        Not `asyncio.wait_for`: until Python 3.12 it loses a cancellation that
+        comes together with the event, and the answer could not be stopped."""
         try:
-            return await asyncio.wait_for(self._queue.get(), timeout)
+            async with asyncio.timeout(timeout):
+                return await self._queue.get()
         except TimeoutError:
             return None
 

@@ -7,7 +7,7 @@ import { X } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { TraceAnswer } from "../../api";
-import { fileName } from "../chat/Sources";
+import { fileName } from "../../lib/marks";
 import { formatMs } from "../../lib/pipeline";
 import { samePassage, type RunTree, type SkyNode } from "../../lib/runtree";
 

@@ -6,6 +6,7 @@ metered against their limits."""
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from dataclasses import replace as _with
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from prometheus_client import Counter
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sse_starlette.sse import EventSourceResponse
 
 from graphrag.agent.prompts import CLOSED_DOMAIN_REFUSAL, leak_reference
@@ -30,6 +31,7 @@ from graphrag.agent.router import CHAT, DOCUMENTS, OUT_OF_SCOPE, RouteDecision, 
 from graphrag.agent.router import fallback as route_fallback
 from graphrag.agent.tools import allow_external_tools
 from graphrag.api.deps import AuthUser, get_container, get_db, get_query_service
+from graphrag.api.live_answers import AlreadyAnswering
 from graphrag.api.schemas import (
     CompareRequest,
     QueryRequest,
@@ -45,6 +47,20 @@ from graphrag.core.logging import get_logger
 from graphrag.core.safehttp import BlockedAddressError
 from graphrag.db.engine import session_scope
 from graphrag.db.models import Message, Thread
+from graphrag.exams.jobs import (
+    WANTS_HELP,
+    WANTS_MARKS,
+    WANTS_PAPER,
+    WANTS_PROBLEMS,
+    job_for,
+    read_off,
+    run_job,
+    worth_remembering,
+)
+from graphrag.exams.layout import is_practice, outline
+from graphrag.exams.layout import title as paper_title
+from graphrag.exams.request import ExamJob, Practice
+from graphrag.exams.store import last_practice
 from graphrag.exams.tool import use_exam_cards
 from graphrag.limits import enforce_message_limits
 from graphrag.llm.registry import resolve_model
@@ -54,6 +70,7 @@ from graphrag.retrieval.reranker import CALIBRATED
 from graphrag.safety.corpus import shelf_profile
 from graphrag.safety.guardrails import GuardVerdict
 from graphrag.shelves import shelf_by_id, shelf_for_request, shelf_uses_external_tools
+from graphrag.study import study_request
 from graphrag.trace import Tracer, step
 from graphrag.trace import steps as trace_steps
 from graphrag.usage import (
@@ -374,6 +391,21 @@ async def _book(
     )
 
 
+async def _book_stopped(
+    request: Request, container: Container, user: AuthUser, meter: TokenMeter, **meta
+) -> None:
+    """Charge what an answer had spent when it was stopped. The reader has seen
+    the draft by then, so a free stop would be a way around the quota."""
+    tokens_in, tokens_out = meter.own_totals
+    if not (tokens_in or tokens_out):
+        return
+    await record_answer_tokens(
+        getattr(request.app.state, "usage", None), container.redis,
+        tenant_id=user.tenant_id, account_id=user.user_id,
+        tokens=tokens_out, input_tokens=tokens_in, meta={**meta, "stopped": True},
+    )
+
+
 async def _owned_thread(
     db, user: AuthUser, thread_id: str
 ) -> tuple[str | None, uuid.UUID | None]:
@@ -432,36 +464,98 @@ def _owner_uuid(user: AuthUser) -> uuid.UUID | None:
         return None
 
 
+async def _add_question(s, tid: uuid.UUID, question: str) -> None:
+    """The question's row, unless the conversation already ends on it: asking
+    again after an answer that was cut short must not show it twice."""
+    last = (
+        await s.execute(
+            select(Message).where(Message.thread_id == tid).order_by(Message.id.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
+    if last is None or last.role != "user" or last.content != question:
+        s.add(Message(thread_id=tid, role="user", content=question))
+    thread = (await s.execute(select(Thread).where(Thread.id == tid))).scalar_one_or_none()
+    if thread is None:
+        return
+    # To the top of the list, and named after its opening question, so the
+    # sidebar is scannable without the user renaming anything.
+    thread.updated_at = func.now()
+    if thread.title == "New chat":
+        thread.title = _opening(question)
+
+
+def _opening(question: str) -> str:
+    """What a conversation is called after the question it opened with."""
+    return question.strip()[:60] or "New chat"
+
+
+async def _add_answer(
+    s, tid: uuid.UUID, question: str, answer: str, sources, model: str
+) -> None:
+    s.add(
+        Message(
+            thread_id=tid,
+            role="assistant",
+            content=answer,
+            sources=[Source.from_chunk(c).model_dump() for c in sources],
+            model=model or None,
+        )
+    )
+    paper = paper_title(answer) if is_practice(answer) else ""
+    if not paper:
+        return
+    thread = (await s.execute(select(Thread).where(Thread.id == tid))).scalar_one_or_none()
+    # "Circuits: mock exam" says more in the list than "/mock Dr Haddad, 5
+    # questions". A name somebody gave it themselves stays.
+    if thread is not None and thread.title == _opening(question):
+        thread.title = paper[:120]
+
+
+async def _save_question(db, thread_id: str | None, question: str) -> None:
+    """Keep the question before it is answered.
+
+    An answer that is stopped, or lost to a restart, then leaves its question
+    in the conversation to be asked again, and a conversation still being
+    answered already has its name in the list. Never raises (see `_save_turn`).
+    """
+    if db is None or not thread_id:
+        return
+    try:
+        async with session_scope(db) as s:
+            await _add_question(s, uuid.UUID(thread_id), question)
+    except Exception as exc:
+        log.warning("transcript_save_failed", error=str(exc))
+
+
+async def _save_answer(
+    db, thread_id: str | None, question: str, answer: str, sources, model: str
+) -> None:
+    """Keep the answer to a question `_save_question` kept. Never raises."""
+    if db is None or not thread_id:
+        return
+    try:
+        async with session_scope(db) as s:
+            await _add_answer(s, uuid.UUID(thread_id), question, answer, sources, model)
+    except Exception as exc:
+        log.warning("transcript_save_failed", error=str(exc))
+
+
 async def _save_turn(
     db, thread_id: str | None, question: str, answer: str, sources, model: str
 ) -> None:
-    """Persist one exchange. Never raises: the answer already reached the user,
-    and losing a transcript row must not turn a served request into an error."""
+    """Persist one whole exchange. Never raises: the answer already reached the
+    user, and losing a transcript row must not turn a served request into an
+    error."""
     if db is None or not thread_id:
         return
-    from graphrag.core.logging import get_logger
-
     try:
         async with session_scope(db) as s:
-            s.add(Message(thread_id=uuid.UUID(thread_id), role="user", content=question))
-            s.add(
-                Message(
-                    thread_id=uuid.UUID(thread_id),
-                    role="assistant",
-                    content=answer,
-                    sources=[Source.from_chunk(c).model_dump() for c in sources],
-                    model=model or None,
-                )
-            )
-            thread = (
-                await s.execute(select(Thread).where(Thread.id == uuid.UUID(thread_id)))
-            ).scalar_one_or_none()
-            if thread is not None and thread.title == "New chat":
-                # Name the conversation after its opening question, so the
-                # sidebar is scannable without the user renaming anything.
-                thread.title = question.strip()[:60] or "New chat"
+            tid = uuid.UUID(thread_id)
+            await _add_question(s, tid, question)
+            await s.flush()  # the question's id must come before its answer's
+            await _add_answer(s, tid, question, answer, sources, model)
     except Exception as exc:
-        get_logger(__name__).warning("transcript_save_failed", error=str(exc))
+        log.warning("transcript_save_failed", error=str(exc))
 
 
 # How much of the conversation the input guard sees. Matches the guard policy's
@@ -490,7 +584,7 @@ async def _recent_turns(db, thread_id: str | None) -> list[dict[str, str]]:
     """The conversation so far, oldest first, from the stored transcript.
 
     `thread_id` must already be verified as the caller's (`_owned_thread`).
-    Only screened text is in the transcript — `_save_turn` stores the answer
+    Only screened text is in the transcript — what is stored is the answer
     that cleared the output guard — so nothing here is unscreened model output.
     """
     if db is None or not thread_id:
@@ -624,15 +718,18 @@ def _without_grounding(verdict: GuardVerdict, answer: str) -> GuardVerdict:
 
 async def _route(
     container: Container, question: str, ctx: GuardContext, meter, web: bool = False,
+    practice: Practice | None = None,
 ) -> RouteDecision:
     """The router, traced (`agent/router.py`). Never raises. `web` tells it the
-    shelf may search the web, which widens "documents" to the shelf's subject."""
+    shelf may search the web, which widens "documents" to the shelf's subject,
+    and `practice` are the practice questions of the conversation: without a
+    router, what a message wants with them is read off its form."""
     cfg = container.settings.router
     with step(trace_steps.ROUTE, question=question, context_turns=len(ctx.history),
               web=web) as s:
         if not cfg.enabled:
             s.skip("router.enabled is false")
-            return route_fallback(question)
+            return _with(route_fallback(question), practice=read_off(question, practice))
         try:
             llm = container.router_llm
         except Exception as exc:  # a misconfigured chain must not fail the question
@@ -642,11 +739,15 @@ async def _route(
             llm, question, history=ctx.history, profile=ctx.corpus,
             turns=cfg.history_turns, timeout_s=cfg.timeout_s,
             callbacks=[meter] if meter is not None else None, web=web,
+            practice=outline(practice.text) if practice else "",
         )
+        if decision.decided_by == "fallback":
+            decision = _with(decision, practice=read_off(question, practice))
         s.output(
             route=decision.route,
             standalone=decision.standalone,
             overview=decision.overview,
+            practice=decision.practice,
             reply=decision.reply,
             decided_by=decision.decided_by,
             error=decision.error,
@@ -722,6 +823,7 @@ async def _settle(task) -> None:
 async def _screen(
     guard, question: str, guard_ctx: GuardContext, service, container, tenant,
     meter, shelf, external=False, use_router: bool = True,
+    practice: Practice | None = None, covered: bool = False,
 ):
     """The input guard, the router and the relevance gate, side by side.
 
@@ -751,23 +853,35 @@ async def _screen(
     `use_router=False` skips the router: `/compare` phrases its own question
     from the subjects it was given, so there is no message to classify.
 
+    Answers to `practice`, the practice questions of this conversation, and
+    questions about them skip the gate: no passage matches "1B, 2 True", and
+    what they are about was written from the documents. `covered` says the same
+    of a command (/mark). A request for a new paper passes like any question
+    about the shelf as a whole; whether the documents teach what it should be
+    about is judged by the examiner who plans it, from the passages themselves.
+
     Returns (the input verdict or None, the route decision, whether the gate
     passed, a probe still running): small talk does not wait for the probe it
     needs no answer from. The caller settles it alongside the reply's
     screening, so it is still paid for.
     """
     router = (
-        asyncio.ensure_future(_route(container, question, guard_ctx, meter, web=external))
+        asyncio.ensure_future(
+            _route(container, question, guard_ctx, meter, web=external, practice=practice)
+        )
         if use_router else None
     )
+
+    def whole_shelf(decision: RouteDecision) -> bool:
+        return decision.overview or decision.practice in (WANTS_PAPER, WANTS_PROBLEMS)
 
     async def overview_hint() -> bool:
         if router is None:
             return False
-        return (await asyncio.shield(router)).overview
+        return whole_shelf(await asyncio.shield(router))
 
     gate = None
-    if not guard_ctx.history:
+    if not guard_ctx.history and not covered:
         gate = asyncio.ensure_future(
             _gate(service, question, container, tenant, meter, shelf,
                   overview=overview_hint)
@@ -787,10 +901,12 @@ async def _screen(
     if decision.route == CHAT:
         # Small talk needs no evidence: nothing in the documents answers "hi".
         return v_in, decision, False, gate
+    if covered or (practice is not None and decision.practice in (WANTS_MARKS, WANTS_HELP)):
+        return v_in, decision, True, gate
     if gate is None:
         # A follow-up: probed only now, with the router's standalone rewrite.
         passed = await _gate(service, decision.standalone or question, container, tenant,
-                             meter, shelf, overview=lambda: _ready(decision.overview))
+                             meter, shelf, overview=lambda: _ready(whole_shelf(decision)))
     else:
         passed = await gate
     if decision.route == OUT_OF_SCOPE and passed:
@@ -964,6 +1080,93 @@ async def _answer_ungrounded(
     return answer, sources, citations, "flagged", info
 
 
+# The output guard refuses to read more than 20,000 characters at once (the
+# policy's `max_output_chars`) and blocks what is longer. A paper with its
+# solutions can be, so it is read in pieces, cut where a question starts.
+_PIECE_CHARS = 12_000
+
+
+def _pieces(answer: str, limit: int = _PIECE_CHARS) -> list[str]:
+    """The answer in parts of at most `limit` characters; joined they are it."""
+    pieces, current = [], ""
+    for part in re.split(r"(?m)^(?=#{2,4} )", answer):
+        while len(part) > limit:  # one question longer than a piece: cut at a line
+            at = part.rfind("\n", 0, limit) + 1 or limit
+            pieces += [current, part[:at]]
+            current, part = "", part[at:]
+        if len(current) + len(part) > limit:
+            pieces.append(current)
+            current = ""
+        current += part
+    return [p for p in [*pieces, current] if p]
+
+
+async def _screen_work(
+    guard, asked: str, answer: str, corpus
+) -> tuple[str, str, SafetyInfo | None]:
+    """The output guard over exam work: harm, leaks and personal data, in
+    pieces. Not groundedness: the numbers of a practice question are new on
+    purpose, and a second examiner has checked them (`graphrag.exams.paper`).
+
+    Returns (the text that may ship, the outcome, the guard's note)."""
+    verdicts = await asyncio.gather(*(
+        _guard_output(guard, asked[:2000], piece, [], (), corpus) for piece in _pieces(answer)
+    ))
+    kept, outcome, note = [], "ok", None
+    for piece, verdict in zip(_pieces(answer), verdicts, strict=True):
+        if verdict is None:
+            kept.append(piece)
+        elif verdict.blocked and not verdict.blocked_only_for(*_NOT_ABOUT_A_REPLY):
+            return (verdict.refusal_message or _REFUSAL), "blocked", _safety_info(verdict, "output")
+        elif verdict.blocked:
+            kept.append(mask_in_flight(piece))  # a block carries no redacted text
+        elif verdict.modified and verdict.sanitized_output is not None:
+            kept.append(verdict.sanitized_output)
+            outcome, note = "redacted", _safety_info(verdict, "output")
+        else:
+            kept.append(piece)
+    return "".join(kept), outcome, note
+
+
+async def _exam_answer(
+    request, container: Container, service: QueryService, user: AuthUser, job: ExamJob, *,
+    asked: str, shelf: str, thread_id: str, cards, practice: Practice | None,
+    guard_ctx: GuardContext, model, model_name: str, own_key: ActiveKey | None,
+    meter: TokenMeter, meta: dict,
+) -> Answered:
+    """Exam work in place of the agent (`graphrag.exams.jobs`): a new paper,
+    marked answers, one question explained. Screened, billed and remembered
+    like any answer."""
+    result = await _on_own_key(request, user, own_key, run_job(
+        job, container=container, service=service, tenant_id=user.tenant_id, shelf=shelf,
+        cards=cards, profile=guard_ctx.corpus, practice=practice, history=guard_ctx.history,
+        model=model, meter=meter,
+    ))
+    # Measured before the guard can swap the text, as for any answer.
+    billable_in, billable = meter.own_totals if own_key is not None else meter.totals
+    answer, outcome, safety = await _screen_work(
+        container.guardrails, asked, result.answer, guard_ctx.corpus
+    )
+    sources = [] if outcome == "blocked" else result.sources
+    meta = {**meta, "exam": job.kind}
+    _bill_step(meter, exam=job.kind, model=model_name)
+    await record_answer_tokens(
+        getattr(request.app.state, "usage", None), container.redis,
+        tenant_id=user.tenant_id, account_id=user.user_id,
+        tokens=billable, input_tokens=billable_in, meta=meta,
+    )
+    if own_key is not None:
+        await _book_own_key(request, user, own_key, meter, result.answer, meta)
+    if outcome != "blocked":
+        await service.remember(
+            asked, worth_remembering(answer), thread_id, user.tenant_id, shelf
+        )
+    return Answered(
+        answer, sources, [], safety,
+        cited=frozenset(source_key(c.source) for c in sources), outcome=outcome,
+    )
+
+
 async def run_question(
     *,
     request: Request,
@@ -983,6 +1186,9 @@ async def run_question(
     external_tools: bool = False,
     focus: str | None = None,
     exam_cards: list[dict] | None = None,
+    meter: TokenMeter | None = None,
+    job: ExamJob | None = None,
+    practice: Practice | None = None,
 ) -> Answered:
     """One question through the whole pipeline: input guard, relevance gate,
     the agent (or the review loop), citation review, output guard, billing.
@@ -993,6 +1199,11 @@ async def run_question(
     gate and the output checks read. The router is skipped: a command is a
     request about the documents by construction. `exam_cards` are the shelf's
     past papers, for the exam preset's `exam_papers` tool.
+
+    `job` is set for a command that is exam work (/mock, /solve, /mark), which
+    goes round the agent; `practice` are the practice questions this
+    conversation already holds. A plain message can turn out to be exam work
+    too ("make me an exam on circuits", "1B, 2 True"): see `job_for`.
 
     The single definition every entry point uses — `/query` in both its forms
     and the pipeline inspector. A streamed answer and an unstreamed one make the
@@ -1008,8 +1219,9 @@ async def run_question(
         meta["external_tools"] = True
     # One meter for the whole request. The probe below reranks before the agent
     # runs, and under a generative reranker that is real spend — a meter created
-    # later inside `aanswer` would never see it.
-    meter = TokenMeter()
+    # later inside `aanswer` would never see it. A caller whose run can be
+    # stopped brings its own, to book what a stopped run had spent.
+    meter = meter if meter is not None else TokenMeter()
     guard = container.guardrails
 
     # The guardrails input check and the closed-domain gate, side by side (see
@@ -1022,7 +1234,8 @@ async def run_question(
     asked = focus or question
     v_in, decision, passed, pending = await _screen(
         guard, asked, guard_ctx, service, container, user.tenant_id, meter,
-        shelf, external, use_router=focus is None,
+        shelf, external, use_router=focus is None, practice=practice,
+        covered=job is not None and not job.searches_first,
     )
     if v_in is not None and v_in.blocked:
         # The probe ran alongside the guard, so even a block has spend to book.
@@ -1048,6 +1261,22 @@ async def run_question(
         _bill_step(meter, refused="off_topic")
         await _book(request, container, user, meter, {**meta, "refused": "off_topic"})
         return Answered(CLOSED_DOMAIN_REFUSAL, [], [], outcome="off_topic")
+
+    if job is None:
+        wants = decision.practice
+        if meta.get("command") == "explain":  # "/explain Q3"
+            wants = read_off(asked, practice)
+        job = job_for(
+            wants, decision.topic, asked, decision.standalone, practice,
+            past_papers=bool(exam_cards),
+        )
+    if job is not None:
+        await _settle(pending)
+        return await _exam_answer(
+            request, container, service, user, job, asked=asked, shelf=shelf,
+            thread_id=thread_id, cards=exam_cards, practice=practice, guard_ctx=guard_ctx,
+            model=model, model_name=model_name, own_key=own_key, meter=meter, meta=meta,
+        )
 
     # Async, not sync-in-threadpool: the API's checkpointer is the async saver,
     # which refuses sync `.invoke()`. Reviewed on every path now — a streamed
@@ -1152,24 +1381,6 @@ def live_tracer(container: Container, pipeline: str, owner: str) -> Tracer:
     )
 
 
-def study_request(
-    command: str, typed: str, options: dict | None, shelf_preset: str | None,
-) -> tuple[str, str, str, str]:
-    """A study command as (instructions for the agent, the short request the
-    checks read, what the transcript shows, the preset it runs with)."""
-    from graphrag import study
-
-    rest = study.strip_command(command, typed)
-    topic, opts = study.split_options(command, rest)
-    opts.update(options or {})
-    return (
-        study.command_text(command, topic, opts),
-        study.focus_text(command, topic),
-        study.display_text(command, rest),
-        study.command_preset(command, shelf_preset),
-    )
-
-
 async def shelf_exam_cards(db, user: AuthUser, slug: str) -> list[dict]:
     """The shelf's past-paper cards, for the exam preset. [] when none, or
     when they cannot be read (the tool then says there are none)."""
@@ -1186,6 +1397,17 @@ async def shelf_exam_cards(db, user: AuthUser, slug: str) -> list[dict]:
         return []
 
 
+def _still_answering() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "still_answering",
+            "message": "This conversation is still working on your last question. "
+                       "Wait for the answer, or stop it first.",
+        },
+    )
+
+
 @router.post("/query", response_model=QueryResponse | None)
 async def query(
     req: QueryRequest,
@@ -1196,22 +1418,27 @@ async def query(
     db=Depends(get_db),
 ):
     thread_id, thread_shelf = await _owned_thread(db, user, req.thread_id)
+    live = request.app.state.live_answers
+    if thread_id and live.is_answering(user.user_id, thread_id):
+        raise _still_answering()
     shelf = await _shelf_for(db, user, req, thread_id, thread_shelf)
     # The shelf's own preset is the fallback, not an override: the composer
     # seeds itself from it, so a request that names one has had the user change
     # it deliberately for this question.
     preset = req.preset or shelf.preset
-    question, focus, shown = req.question, None, req.question
+    question, focus, shown, job = req.question, None, req.question, None
     if req.command:
-        question, focus, shown, preset = study_request(
-            req.command, req.question, req.options, shelf.preset
-        )
+        study = study_request(req.command, req.question, req.options, shelf.preset)
+        question, focus, shown = study.question, study.focus, study.shown
+        preset, job = study.preset, study.job
     cards = await shelf_exam_cards(db, user, shelf.slug) if preset == "exam" else None
+    practice = await last_practice(db, thread_id, req.question)
     stream = req.stream if req.stream is not None else container.settings.api.stream
     chosen = await choose_model(request, container, user, req.model)
     model, model_name = chosen.model, chosen.name
     guard_ctx = await guard_context(container, db, user, shelf, thread_id)
     external = await outside_tools(container, db, user, shelf)
+    meter = TokenMeter()
 
     def ask(**meta) -> Awaitable[Answered]:
         if req.command:
@@ -1221,7 +1448,7 @@ async def query(
             question=question, style=req.style, preset=preset, shelf=shelf.slug,
             thread_id=req.thread_id, model=model, model_name=model_name, meta=meta,
             guard_ctx=guard_ctx, own_key=chosen.own_key, external_tools=external,
-            focus=focus, exam_cards=cards,
+            focus=focus, exam_cards=cards, meter=meter, job=job, practice=practice,
         )
 
     if not stream:
@@ -1239,10 +1466,15 @@ async def query(
         tracer = live_tracer(container, pipeline, user.tenant_id)
 
     async def run() -> LiveFinal:
-        done = await ask(stream=True)
+        await _save_question(db, thread_id, shown)
+        try:
+            done = await ask(stream=True)
+        except asyncio.CancelledError:
+            await _book_stopped(request, container, user, meter, preset=preset)
+            raise
         # Only the text that cleared the guard is kept. The drafts the reader
         # watched being written are never stored.
-        await _save_turn(db, thread_id, shown, done.answer, done.sources, model_name)
+        await _save_answer(db, thread_id, shown, done.answer, done.sources, model_name)
         return LiveFinal(
             answer=done.answer,
             sources=done.source_payload(),
@@ -1262,9 +1494,17 @@ async def query(
         )
         store.save(tracer.to_dict())
 
-    return EventSourceResponse(
-        sse_live(run, tracer=tracer, mask=container.guardrails.enabled, on_finish=keep_trace)
-    )
+    relay = {"tracer": tracer, "mask": container.guardrails.enabled, "on_finish": keep_trace}
+    if thread_id is None:
+        # Nowhere to save the answer, so nobody could read it later: it ends
+        # when its reader leaves.
+        return EventSourceResponse(sse_live(run, **relay))
+    try:
+        answer = live.start(user.user_id, thread_id, run, shelf=shelf.slug, **relay)
+    except AlreadyAnswering:  # two questions at the same moment
+        raise _still_answering() from None
+    # This response only watches. Leaving it does not stop the answer.
+    return EventSourceResponse(answer.watch())
 
 
 @router.post("/compare", response_model=QueryResponse)

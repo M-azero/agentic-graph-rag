@@ -24,6 +24,7 @@ export function Composer({
   onSend,
   onStop,
   busy,
+  waiting,
   preset,
   onPresetChange,
   presets,
@@ -40,6 +41,8 @@ export function Composer({
   onSend: (text?: string) => void;
   onStop: () => void;
   busy: boolean;
+  /** The chat is not ready to be asked yet: still loading, or being created. */
+  waiting?: boolean;
   // The job the assistant is doing — study, finance, legal… The list comes
   // from the server (`/auth/me`), so this component never hardcodes it.
   preset: string;
@@ -80,9 +83,11 @@ export function Composer({
   }, [value]);
 
   // Back to the input when an answer finishes, so the next question is one
-  // keystroke away.
+  // keystroke away. Not away from where somebody is typing: an exam paper can
+  // be worked on while the rest of it is being written.
   useEffect(() => {
-    if (!busy) ref.current?.focus({ preventScroll: true });
+    const at = document.activeElement;
+    if (!busy && (!at || at === document.body)) ref.current?.focus({ preventScroll: true });
   }, [busy]);
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -107,7 +112,7 @@ export function Composer({
     // Enter sends, Shift+Enter breaks the line. Not while composing (IME).
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (!busy && value.trim()) onSend();
+      if (!busy && !waiting && value.trim()) onSend();
     }
   }
 
@@ -221,7 +226,7 @@ export function Composer({
             <button
               type="button"
               onClick={() => onSend()}
-              disabled={!value.trim() || disabled}
+              disabled={!value.trim() || disabled || waiting}
               aria-label="Send"
               className="flex h-8 w-8 items-center justify-center rounded-full bg-star text-star-ink transition-[opacity,transform] duration-150 ease-out active:scale-[0.96] disabled:opacity-25"
             >

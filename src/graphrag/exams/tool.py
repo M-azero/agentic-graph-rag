@@ -93,6 +93,17 @@ def _summary(cards: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def papers_overview(cards: list[dict], limit: int = MAX_CHARS) -> str:
+    """Every paper with its questions, after the counts across them."""
+    body = _summary(cards) + "\n\n" + "\n\n".join(_paper(c) for c in cards)
+    if len(body) > limit:
+        body = (
+            body[:limit].rsplit("\n", 1)[0]
+            + "\n…(more papers not shown; ask for one lecturer or course)"
+        )
+    return body
+
+
 def exam_papers_text(lecturer_or_course: str = "") -> str:
     cards = _CARDS.get()
     if cards is None:
@@ -110,12 +121,7 @@ def exam_papers_text(lecturer_or_course: str = "") -> str:
         f'No paper matched "{wanted}", so all papers are shown.\n'
         if wanted and not matched else ""
     )
-    body = note + _summary(chosen) + "\n\n" + "\n\n".join(_paper(c) for c in chosen)
-    if len(body) > MAX_CHARS:
-        body = (
-            body[:MAX_CHARS].rsplit("\n", 1)[0]
-            + "\n…(more papers not shown; ask for one lecturer or course)"
-        )
+    body = note + papers_overview(chosen, MAX_CHARS - len(note))
     record_label(EXAM_LABEL, body)
     return f"[source: {EXAM_LABEL}]\n" + wrap_untrusted(EXAM_LABEL, body)
 
@@ -133,4 +139,4 @@ def exam_tool() -> StructuredTool:
     return StructuredTool.from_function(exam_papers)
 
 
-__all__ = ["EXAM_LABEL", "exam_papers_text", "exam_tool", "use_exam_cards"]
+__all__ = ["EXAM_LABEL", "exam_papers_text", "exam_tool", "papers_overview", "use_exam_cards"]

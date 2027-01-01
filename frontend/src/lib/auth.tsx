@@ -3,12 +3,15 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { ApiError, auth, type Me } from "../api";
+import { answersOf, forgetAnswers } from "./answers";
+import { forgetAll } from "./conversations";
 
 /** What was typed at sign-up, or at a sign-in that turned out to be unverified,
  *  for the code step to send along with the code. In memory only: router state
@@ -32,9 +35,21 @@ interface AuthValue {
 const AuthContext = createContext<AuthValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [me, setMe] = useState<Me | null>(null);
+  const [me, putMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<PendingSignup | null>(null);
+  const signedIn = useRef<string | null>(null);
+
+  // Conversations are held outside the page (lib/conversations.ts). When the
+  // account changes, nothing of the last one may stay, and it goes before
+  // anything is drawn for the next.
+  const setMe = useCallback((next: Me | null) => {
+    const id = next?.user_id ?? null;
+    if (id !== signedIn.current) forgetAll();
+    if (id) answersOf(id);
+    signedIn.current = id;
+    putMe(next);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -48,7 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setMe]);
 
   useEffect(() => {
     void refresh();
@@ -63,6 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await auth.logout();
     } finally {
+      forgetAnswers();
       setMe(null);
     }
   };

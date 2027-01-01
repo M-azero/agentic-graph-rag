@@ -32,6 +32,11 @@ stricter and better-measured test. Any failure (no model, a timeout, a reply
 that is not the JSON asked for) falls back to ``documents`` with the original
 question, which is the pipeline exactly as it was before the router existed.
 
+It also notices exam practice, which does not go to the agent: a request for a
+new paper or problems, answers to them, or a question about one of them
+(`graphrag.exams.jobs`). Those are document questions too, and when the router
+misses one the agent still answers it, only less well.
+
 The router runs on the deployment's model, never on a user's own key: like the
 guard, the decision about what is in scope is not the user's to swap out.
 """
@@ -54,6 +59,8 @@ CHAT = "chat"
 DOCUMENTS = "documents"
 OUT_OF_SCOPE = "out_of_scope"
 ROUTES = (CHAT, DOCUMENTS, OUT_OF_SCOPE)
+# What a message wants with exam practice; `graphrag.exams.jobs` acts on them.
+PRACTICE = ("paper", "problems", "answers", "about")
 
 # Bounds on what the router reads and writes. A reply is a pleasantry or a
 # polite decline, never an answer, so a long one means the model has started
@@ -64,6 +71,7 @@ _MAX_TURN_CHARS = 600
 _MAX_QUESTION_CHARS = 2000
 _MAX_DOCUMENTS = 12
 _MAX_TOPICS = 5
+_MAX_PRACTICE_CHARS = 1500
 
 _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 # The router's own fences. Text from the user or their files must not be able
@@ -109,12 +117,28 @@ Reply with ONE JSON object and nothing else:
 {"route": "documents" or "chat" or "out_of_scope",
  "standalone": "<the last message as a self-contained question>",
  "overview": true if it asks about the documents as a whole, otherwise false,
+ "practice": "paper" or "problems" or "answers" or "about" or "",
+ "topic": "for paper and problems only; otherwise an empty string",
  "reply": "for chat and out_of_scope only; otherwise an empty string"}
 
 For "standalone", resolve words like it, that and the second one from the
 conversation, fix obvious typos, and keep the user's language. For answers to
 an earlier quiz or test, write "Mark my answers to the quiz from my documents
 on <its topic>: <the answers as given>".
+
+"practice" is for messages about exam practice. All of them are "documents":
+- "paper": they want a new exam, mock exam or practice test written for them.
+- "problems": they want new problems or exercises to solve.
+- "answers": they give their own answers or working for practice questions from
+  earlier in the conversation, or ask to have them marked.
+- "about": they ask about practice questions from earlier in the conversation:
+  a hint, a step explained, the solution, why their own result is wrong.
+- "": everything else. A quick quiz, flashcards, a summary, and questions about
+  what the past exam papers contain are "".
+"topic" says what the new paper or problems should be, in one line and only from
+what they said: the subject first, then any of "N questions", "N minutes", easy
+or medium or hard, and how it is asked: classical (written work), past (like the
+past papers), mixed or mcq. Example: "Thevenin circuits 4 questions hard".
 
 How to write "reply":
 - In the user's language. Warm and natural, at most three short sentences.
@@ -146,6 +170,9 @@ class RouteDecision:
     reply: str = ""
     decided_by: str = "model"
     error: str | None = None
+    # Exam practice: one of PRACTICE or "", and what a new paper should be.
+    practice: str = ""
+    topic: str = ""
 
     @property
     def answered_here(self) -> bool:
@@ -205,11 +232,19 @@ def build_messages(
     *,
     turns: int = 6,
     web: bool = False,
+    practice: str = "",
 ) -> list[tuple[str, str]]:
-    """The router's prompt as (role, text) pairs, which every chat model takes."""
+    """The router's prompt as (role, text) pairs, which every chat model takes.
+    `practice` outlines the practice questions of the conversation, which may
+    have scrolled out of the turns shown."""
+    questions = _data(practice, _MAX_PRACTICE_CHARS).strip()
     user = (
         f"{_documents_block(profile)}\n\n"
         + (f"{WEB_NOTE}\n\n" if web else "")
+        + (
+            f"Practice questions in this conversation:\n<<<\n{questions}\n>>>\n\n"
+            if questions else ""
+        )
         + f"{_conversation_block(history or [], turns)}\n\n"
         "Last user message:\n<<<\n"
         f"{_data(question, _MAX_QUESTION_CHARS)}\n>>>"
@@ -244,6 +279,14 @@ def parse_decision(
         return fallback(question, error=f"unknown route {route[:40]!r}")
     standalone = " ".join(str(body.get("standalone") or "").split())[:_MAX_STANDALONE_CHARS]
     overview = body.get("overview") is True or str(body.get("overview")).lower() == "true"
+    practice = str(body.get("practice") or "").strip().lower()
+    if practice in PRACTICE:
+        # Exam practice is about the documents, whatever else it was called.
+        topic = _data(" ".join(str(body.get("topic") or "").split()), 200)
+        return RouteDecision(
+            DOCUMENTS, standalone or question, overview=overview, practice=practice,
+            topic=topic if practice in ("paper", "problems") else "",
+        )
     reply = ""
     if route in (CHAT, OUT_OF_SCOPE):
         reply = str(body.get("reply") or "").strip()[:_MAX_REPLY_CHARS].strip()
@@ -266,14 +309,19 @@ async def route_message(
     timeout_s: float = 10.0,
     callbacks: list | None = None,
     web: bool = False,
+    practice: str = "",
 ) -> RouteDecision:
     """Route one message. Never raises: every failure is the fallback."""
     if llm is None or not (question or "").strip():
         return fallback(question)
-    messages = build_messages(question, history, profile, turns=turns, web=web)
+    messages = build_messages(
+        question, history, profile, turns=turns, web=web, practice=practice
+    )
     config: dict[str, Any] = {"callbacks": callbacks} if callbacks else {}
     try:
-        reply = await asyncio.wait_for(llm.ainvoke(messages, config=config), timeout_s)
+        # Not `wait_for`, which can lose a cancellation (see LiveChannel.get).
+        async with asyncio.timeout(timeout_s):
+            reply = await llm.ainvoke(messages, config=config)
     except TimeoutError:
         log.warning("router_timeout", timeout_s=timeout_s)
         return fallback(question, error=f"timed out after {timeout_s:g}s")
@@ -290,6 +338,7 @@ __all__ = [
     "CHAT",
     "DOCUMENTS",
     "OUT_OF_SCOPE",
+    "PRACTICE",
     "ROUTES",
     "RouteDecision",
     "build_messages",

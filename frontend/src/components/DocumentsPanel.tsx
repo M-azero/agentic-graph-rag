@@ -627,8 +627,8 @@ function ExamNote({ shelfId, hasFiles }: { shelfId: string | null; hasFiles: boo
     <div className="rounded-lg border border-line/15 px-3 py-2.5 text-xs text-muted">
       <p>
         <span className="font-medium text-body">Exam mode.</span> Past papers added here are read
-        for their lecturer, year and questions. Then ask <span className="font-mono">/exam</span>,{" "}
-        <span className="font-mono">/predict</span> or <span className="font-mono">/mock</span>.
+        for their lecturer, year and questions, and new exam papers follow them. Add the course
+        documents too: the questions and their solutions are written from those.
       </p>
       {hasFiles && state !== "done" && (
         <button

@@ -55,6 +55,11 @@ RETRIEVAL_RERANK = "retrieval.rerank"
 CHECK_CITATIONS = "check.citations"
 GUARD_OUTPUT = "guard.output"
 ANSWER_REPAIR = "answer.repair"
+PAPER_PLAN = "paper.plan"
+PAPER_WRITE = "paper.write"
+PAPER_CHECK = "paper.check"
+PAPER_MARK = "paper.mark"
+PAPER_EXPLAIN = "paper.explain"
 BILLING = "billing"
 
 # -- review --------------------------------------------------------------------
@@ -104,6 +109,44 @@ _SPECS: tuple[StepSpec, ...] = (
         "src/graphrag/api/routers/query.py",
         "One probe retrieval. If nothing clears retrieval.min_relevance the "
         "question is refused as not covered by the knowledge base.",
+        optional=True,
+    ),
+    StepSpec(
+        PAPER_PLAN, "Exam plan", "agent", QUERY,
+        "src/graphrag/exams/paper.py",
+        "Only for a new exam paper or practice problems, in place of the agent: reads "
+        "the past papers and the course, and decides each question's situation, method "
+        "and marks.",
+        optional=True,
+    ),
+    StepSpec(
+        PAPER_WRITE, "Write a question", "llm", QUERY,
+        "src/graphrag/exams/paper.py",
+        "One question with its marking scheme, written from the passages that teach its "
+        "method. Questions are written side by side, and one that cannot be printed is "
+        "written again.",
+        repeats=True, optional=True,
+    ),
+    StepSpec(
+        PAPER_CHECK, "Solve it again", "check", QUERY,
+        "src/graphrag/exams/checking.py",
+        "A second examiner solves the question from scratch. Where the results differ a "
+        "third finds out who is right, and the marking scheme is put right. A program "
+        "works out the circuit, the truth table and every sum for them.",
+        repeats=True, optional=True,
+    ),
+    StepSpec(
+        PAPER_MARK, "Marking", "check", QUERY,
+        "src/graphrag/exams/marking.py",
+        "The student's answers against the marking scheme printed with the questions, "
+        "method and result separately.",
+        repeats=True, optional=True,
+    ),
+    StepSpec(
+        PAPER_EXPLAIN, "Hints", "llm", QUERY,
+        "src/graphrag/exams/tutor.py",
+        "A hint, a step or the whole solution of a practice question from this "
+        "conversation, from its marking scheme and the passages behind it.",
         optional=True,
     ),
     StepSpec(
@@ -319,6 +362,14 @@ EDGES: dict[str, tuple[tuple[str, str], ...]] = {
         (RETRIEVAL_KEYWORD, RETRIEVAL_FUSE),
         (RETRIEVAL_FUSE, RETRIEVAL_RERANK),
         (RETRIEVAL_RERANK, AGENT_RUN),
+        (GATE_PROBE, PAPER_PLAN),
+        (PAPER_PLAN, PAPER_WRITE),
+        (PAPER_WRITE, PAPER_CHECK),
+        (PAPER_CHECK, GUARD_OUTPUT),
+        (ROUTE, PAPER_MARK),
+        (PAPER_MARK, GUARD_OUTPUT),
+        (ROUTE, PAPER_EXPLAIN),
+        (PAPER_EXPLAIN, GUARD_OUTPUT),
         (AGENT_RUN, CHECK_CITATIONS),
         (CHECK_CITATIONS, GUARD_OUTPUT),
         (GUARD_OUTPUT, ANSWER_REPAIR),

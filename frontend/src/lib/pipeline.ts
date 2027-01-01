@@ -51,6 +51,13 @@ const LAYOUT: Record<string, Point> = {
   "guard.output": at(4, 3),
   "answer.repair": at(4, 4), // only when the guard found unsupported statements
   billing: at(5, 3),
+  // exam work, which goes round the agent: a paper written and solved again,
+  // answers marked, a question explained
+  "paper.plan": at(1, 4),
+  "paper.write": at(2, 4),
+  "paper.check": at(3, 4),
+  "paper.mark": at(1, 5),
+  "paper.explain": at(2, 5),
 
   // -- review: the loop ------------------------------------------------------
   "review.research": at(0, 1),
@@ -78,6 +85,7 @@ export const LANE_LABELS: Record<string, { row: number; label: string }[]> = {
   query: [
     { row: 0, label: "retrieval, in parallel" },
     { row: 3, label: "after the answer" },
+    { row: 5, label: "exam papers, marking and hints" },
   ],
   ingest: [
     { row: 0, label: "vector index" },
@@ -86,7 +94,7 @@ export const LANE_LABELS: Record<string, { row: number; label: string }[]> = {
 };
 
 export function positionOf(name: string, fallbackIndex: number): Point {
-  return LAYOUT[name] ?? at(fallbackIndex % 7, 5); // the overflow lane
+  return LAYOUT[name] ?? at(fallbackIndex % 7, 6); // the overflow lane
 }
 
 export interface PlacedNode {

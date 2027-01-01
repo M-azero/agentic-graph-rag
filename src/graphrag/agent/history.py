@@ -91,6 +91,26 @@ def compact_history(
     return kept + list(messages[current:])
 
 
+def unfinished(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    """What a run that was cut off left half done: each request for tools whose
+    results never all came, together with the results that did.
+
+    A run stopped in the middle of a search leaves exactly that in the saved
+    conversation, and the agent refuses to answer in a conversation that holds
+    one. Without mending (`AgentSession`), every later question in it failed.
+    """
+    answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+    asked: list[BaseMessage] = []
+    calls: set[str | None] = set()
+    for m in messages:
+        if isinstance(m, AIMessage) and any(tc["id"] not in answered for tc in m.tool_calls):
+            asked.append(m)
+            calls.update(tc["id"] for tc in m.tool_calls)
+    return asked + [
+        m for m in messages if isinstance(m, ToolMessage) and m.tool_call_id in calls
+    ]
+
+
 class HistoryPrompt:
     """The agent's prompt: the system message, then the compacted history.
 
@@ -133,4 +153,5 @@ __all__ = [
     "HistoryPrompt",
     "compact_history",
     "tool_traffic",
+    "unfinished",
 ]

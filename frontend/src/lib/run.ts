@@ -46,6 +46,35 @@ const SPECS: Spec[] = [
   { id: "guard", label: "Guard", about: "Output guard: personal data, groundedness, leaks. Corrects unsupported statements; withholds harm.", channel: "star", nodes: ["guard.output", "answer.repair"] },
 ];
 
+// Exam work goes round the agent: examiners write a paper and solve it again,
+// mark the answers to one, or explain a question of it.
+const EXAM: Spec[] = [
+  { id: "plan", label: "Plan", about: "Reads the past papers and the course, and decides what each question will ask.", channel: "star", nodes: ["paper.plan"] },
+  { id: "write", label: "Write", about: "Each question is written with its worked solution, from the passages that teach its method.", channel: "star", nodes: ["paper.write"] },
+  { id: "check", label: "Solve again", about: "A second examiner solves every question from scratch. Mistakes are corrected, and a question they can't agree on is written again.", channel: "star", nodes: ["paper.check"] },
+  { id: "mark", label: "Mark", about: "Your answers against the worked solution, method and result separately.", channel: "star", nodes: ["paper.mark"] },
+  { id: "explain", label: "Explain", about: "A hint, a step or the whole solution, from the solution and the passages behind it.", channel: "star", nodes: ["paper.explain"] },
+];
+
+/** The stations of each kind of exam work, in order. */
+const WORK: Record<string, string[]> = {
+  paper: ["screen", "route", "gate", "plan", "vector", "graph", "keyword", "write", "check", "guard"],
+  mark: ["screen", "route", "mark", "guard"],
+  explain: ["screen", "route", "vector", "graph", "keyword", "explain", "guard"],
+};
+
+/** What kind of exam work a run is: known from its command, or else from the
+ *  first thing the examiners do. */
+function workOf(steps: TraceStep[], command?: string): string[] | undefined {
+  if (command && ["mock", "test", "solve"].includes(command)) return WORK.paper;
+  if (command === "mark" || steps.some((s) => s.name === "paper.mark")) return WORK.mark;
+  if (steps.some((s) => s.name === "paper.explain")) return WORK.explain;
+  return steps.some((s) => s.name.startsWith("paper.")) ? WORK.paper : undefined;
+}
+
+/** The readout of a station that was still working when the run was stopped. */
+export const STOPPED = "stopped";
+
 const RANK: Record<NodeState, number> = { error: 4, running: 3, ok: 2, skipped: 1, idle: 0 };
 
 /** Retrieval the relevance gate ran belongs to the gate, not to the agent's
@@ -60,9 +89,14 @@ function ownerOf(step: TraceStep, byId: Map<string, TraceStep>): string {
   return step.name;
 }
 
-export function stations(steps: TraceStep[], finished: boolean): Station[] {
+export function stations(steps: TraceStep[], finished: boolean, command?: string): Station[] {
   const byId = new Map(steps.map((s) => [s.id, s]));
   const owned = steps.map((s) => ({ ...s, name: ownerOf(s, byId) }));
+  const work = workOf(steps, command);
+  if (work) {
+    const all = [...SPECS, ...EXAM];
+    return fold(work.map((id) => all.find((spec) => spec.id === id)!), owned, finished);
+  }
   const reviewed = steps.some((s) => s.name.startsWith("review."));
   return fold(
     SPECS.filter((spec) => spec.id !== "review" || reviewed),
@@ -104,6 +138,10 @@ function fold(specs: Spec[], steps: TraceStep[], finished: boolean): Station[] {
       calls += run.steps.length;
       readout = headline(node, run) || readout;
     }
+    if (finished && state === "running") {
+      state = "idle"; // it is over, so nothing twinkles any more
+      readout = STOPPED;
+    }
     return { id: spec.id, label: spec.label, about: spec.about, channel: spec.channel, state, readout, ms, calls };
   });
 }
@@ -125,3 +163,9 @@ export function spanOf(steps: TraceStep[]): number {
 }
 
 export { channelOf };
+
+/** How many questions the exam paper being written will have, once planned. */
+export function plannedQuestions(steps: TraceStep[] = []): number | undefined {
+  const planned = steps.find((s) => s.name === "paper.plan")?.output?.questions;
+  return typeof planned === "number" ? planned : undefined;
+}

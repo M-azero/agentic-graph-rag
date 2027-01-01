@@ -1,29 +1,43 @@
 import clsx from "clsx";
 import { FolderOpen, PanelLeft } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import {
   ApiError,
-  askLive,
   shelves as shelvesApi,
   threads as threadsApi,
   type LimitDetail,
   type ShelfInfo,
   type ThreadInfo,
-  type TraceStep,
 } from "../api";
 import { DocumentsPanel } from "../components/DocumentsPanel";
 import { ShelfPicker } from "../components/ShelfPicker";
 import { Composer } from "../components/chat/Composer";
-import { Message, type Turn } from "../components/chat/Message";
+import { ExamStart, ExamTools } from "../components/chat/Exam";
+import { Message } from "../components/chat/Message";
+import { SheetChat } from "../components/chat/Practice";
 import { QuotaBanner } from "../components/chat/QuotaBanner";
 import { RunStrip } from "../components/chat/RunStrip";
 import { ThreadSidebar } from "../components/chat/ThreadSidebar";
-import { Alert, Button } from "../components/ui";
+import { Alert, Button, Skeleton } from "../components/ui";
 import { useAuth } from "../lib/auth";
 import { COMMANDS, parseCommand } from "../lib/commands";
-import { pulse } from "../lib/nebula";
+import {
+  adoptNewChat,
+  ask,
+  clearNewChat,
+  followAll,
+  forgetChat,
+  leaveChat,
+  NEW_CHAT,
+  openChat,
+  say as sayIn,
+  stopAnswer,
+  useActivity,
+  useConversation,
+} from "../lib/conversations";
+import { readFromTop } from "../lib/study";
 
 const MODEL_KEY = "graphrag_model";
 const SHELF_KEY = "graphrag_shelf";
@@ -33,12 +47,18 @@ export default function Chat() {
   const navigate = useNavigate();
   const { threadId } = useParams();
 
+  // The chat on screen, and what the others are doing. An answer belongs to
+  // its conversation, not to this page: leaving one being written leaves it
+  // going (lib/conversations.ts).
+  const chatId = threadId ?? NEW_CHAT;
+  const { turns, live: busy, loaded, shelfId: pinnedShelf } = useConversation(chatId);
+  const activity = useActivity();
+
   const [threads, setThreads] = useState<ThreadInfo[]>([]);
   const [loadingThreads, setLoadingThreads] = useState(true);
-  const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [liveThread, setLiveThread] = useState<string | null>(null);
+  // A first question is waiting for its conversation to be created.
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
   const [quota, setQuota] = useState<LimitDetail | null>(null);
   const [showDocs, setShowDocs] = useState(false);
@@ -59,24 +79,26 @@ export default function Chat() {
   const activeShelf =
     shelves.find((s) => (s.id ?? null) === shelfId) ?? shelves[0] ?? null;
   const shelfName = activeShelf?.name ?? "your documents";
+  const examMode = preset === "exam";
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   // Follow the stream only while the reader is at the bottom. Someone who
   // scrolled up to re-read must not be dragged back down by every token.
   const pinned = useRef(true);
-  const abortRef = useRef<AbortController | null>(null);
-  // send() creates a thread inline and navigates to it, which fires the
-  // transcript-load effect for a thread whose first message isn't saved yet.
-  // This holds the id being streamed into, so that effect leaves the live
-  // turns alone instead of replacing them with an empty transcript.
-  const streamingRef = useRef<string | null>(null);
+  // The answer that was shown from its top, and is not followed any more.
+  const placed = useRef("");
+  // The chat on screen, for work that finishes after the person moved on.
+  const showing = useRef<string | null>(null);
 
   useEffect(() => localStorage.setItem(MODEL_KEY, model), [model]);
   useEffect(() => localStorage.setItem(SHELF_KEY, shelfId ?? ""), [shelfId]);
 
   const loadThreads = useCallback(async () => {
     try {
-      setThreads((await threadsApi.list()).threads);
+      const { threads: list } = await threadsApi.list();
+      setThreads(list);
+      followAll(list);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load conversations.");
     } finally {
@@ -113,57 +135,55 @@ export default function Chat() {
     if (activeShelf) setPreset(activeShelf.preset);
   }, [activeShelf?.id, activeShelf?.preset]);
 
-  // Load a conversation's transcript when the route changes.
+  // An answer that ends may have named its conversation, or moved it.
   useEffect(() => {
+    if (activity.ended) void loadThreads();
+  }, [activity.ended, loadThreads]);
+
+  // Show the conversation the address names. The one being left goes on.
+  useEffect(() => {
+    showing.current = chatId;
+    pinned.current = true;
     setShowThreads(false);
-    // Leaving a thread that is still answering: stop it, so its remaining
-    // events don't land in whatever thread we're about to show.
-    if (streamingRef.current && streamingRef.current !== threadId) {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      streamingRef.current = null;
-      setLiveThread(null);
-      setBusy(false);
+    setError("");
+    setQuota(null);
+    if (chatId === NEW_CHAT) clearNewChat();
+    else {
+      openChat(chatId).catch((err) => {
+        if (showing.current !== chatId) return;
+        if (err instanceof ApiError && err.status < 500) navigate("/chat", { replace: true });
+        else setError("This conversation could not be loaded. Check your connection, then open it again.");
+      });
     }
-
-    if (!threadId) {
-      setTurns([]);
-      return;
-    }
-    if (streamingRef.current === threadId) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const data = await threadsApi.messages(threadId);
-        if (cancelled) return;
-        pinned.current = true;
-        setTurns(
-          data.messages.map((m) => ({
-            role: m.role,
-            content: m.content,
-            sources: m.sources?.length ? m.sources : undefined,
-          })),
-        );
-        // Follow the conversation to its shelf: the server answers from the
-        // thread's shelf regardless, so the picker must agree with it.
-        setShelfId(data.thread.shelf_id ?? null);
-      } catch {
-        if (!cancelled) navigate("/chat", { replace: true });
-      }
-    })();
     return () => {
-      cancelled = true;
+      showing.current = null;
+      leaveChat(chatId);
     };
-  }, [threadId, navigate]);
+  }, [chatId, navigate]);
 
+  // Follow the conversation to its shelf: the server answers from the
+  // thread's shelf regardless, so the picker must agree with it.
+  useEffect(() => {
+    if (threadId && pinnedShelf !== undefined) setShelfId(pinnedShelf);
+  }, [threadId, pinnedShelf]);
+
+  // Follow an answer to its end while the reader is there. Questions to work on
+  // are shown from the first one, once, and then left to grow below it.
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [turns]);
+    const last = turns[turns.length - 1];
+    if (!el || !last) return;
+    if (last.role === "assistant" && readFromTop(last.content)) {
+      const at = `${chatId}:${turns.length}`;
+      const asked = listRef.current?.children[turns.length - 2];
+      if (placed.current !== at && pinned.current) asked?.scrollIntoView({ block: "start" });
+      placed.current = at;
+    } else if (pinned.current) el.scrollTop = el.scrollHeight;
+  }, [turns, chatId]);
 
   function createThread() {
     if (threadId) navigate("/chat");
-    else setTurns([]);
+    else clearNewChat();
     setShowThreads(false);
   }
 
@@ -196,37 +216,22 @@ export default function Chat() {
 
   async function removeThread(id: string) {
     await threadsApi.remove(id);
+    forgetChat(id);
     setThreads((prev) => prev.filter((t) => t.id !== id));
     if (id === threadId) navigate("/chat", { replace: true });
   }
 
-  function stop() {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    streamingRef.current = null;
-    setLiveThread(null);
-    setBusy(false);
-    setTurns((prev) => {
-      const last = prev[prev.length - 1];
-      if (!last?.live) return prev;
-      return [
-        ...prev.slice(0, -1),
-        {
-          ...last,
-          live: false,
-          // A stopped draft never reached the guard, so it is not shown as an
-          // answer — only the run that was cut short.
-          content: "",
-          error: "Stopped. Nothing from this run was saved.",
-        },
-      ];
-    });
+  async function stop() {
+    if (!threadId) return;
+    try {
+      await stopAnswer(threadId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not stop the answer.");
+    }
   }
 
   /** A reply the page writes itself, for a "/" command that runs here. */
-  function say(text: string) {
-    setTurns((prev) => [...prev, { role: "assistant", content: text, local: true }]);
-  }
+  const say = (text: string) => sayIn(chatId, text);
 
   /** The "/" commands that run in the page: nothing reaches the model. */
   async function runAction(name: string, rest: string) {
@@ -293,17 +298,26 @@ export default function Chat() {
         say(
           "**Commands**\n\n" +
             COMMANDS.map((c) => `- \`/${c.name}${c.hint ? " " + c.hint : ""}\`: ${c.about}`).join("\n") +
-            "\n\nStudy commands write from your documents. On an exam shelf, /exam, /predict and /mock read the past papers.",
+            "\n\nStudy commands write from your documents. On an exam shelf, `/exam`, `/predict` and `/mock` read the past papers. After `/mock`, `/test` and `/solve` you can add how many questions, `easy`, `medium` or `hard`, and `classical`, `like the past papers`, `mixed` or `multiple choice`.",
         );
     }
   }
 
-  async function send(text?: string) {
+  /** Ask what is in the box, or `text`. When it is refused, the question goes
+   *  (back) into the box, unless it has a place of its own on the page. */
+  async function send(text?: string, toBox = true) {
     const question = (text ?? input).trim();
-    if (!question || busy) return;
+    if (!question || busy || starting || !loaded) return;
+    // Something else half typed in the box stays there.
+    const emptyBox = () => {
+      if (text === undefined || /^\/[a-z]*$/i.test(input)) setInput("");
+    };
+    const refill = () => {
+      if (toBox) setInput((typed) => typed || question);
+    };
     const parsed = parseCommand(question);
     if (parsed?.command.kind === "action") {
-      setInput("");
+      emptyBox();
       setError("");
       await runAction(parsed.command.name, parsed.rest);
       return;
@@ -312,144 +326,62 @@ export default function Chat() {
 
     setError("");
     setQuota(null);
-    setInput("");
-    setBusy(true);
+    emptyBox();
 
     // A conversation is created on the first message rather than up front, so
     // opening the app doesn't litter the list with empty threads.
+    let thread = threads.find((t) => t.id === threadId);
     let id = threadId;
     if (!id) {
+      setStarting(true);
       try {
-        const thread = await threadsApi.create("New chat", shelfId);
-        setThreads((prev) => [thread, ...prev]);
+        thread = await threadsApi.create("New chat", shelfId);
+        adoptNewChat(thread);
         id = thread.id;
-        // Mark before navigating so the load effect skips this thread.
-        streamingRef.current = id;
-        navigate(`/chat/${thread.id}`, { replace: true });
       } catch (err) {
-        setBusy(false);
         if (err instanceof ApiError && err.limit) setQuota(err.limit);
         else setError(err instanceof Error ? err.message : "Could not start a conversation.");
+        refill();
         return;
+      } finally {
+        setStarting(false);
       }
     }
 
-    streamingRef.current = id;
-    setLiveThread(id);
+    // To the top of the list, under the name the server gives it too.
+    const asked = thread && {
+      ...thread,
+      title: thread.title === "New chat" ? question.slice(0, 60) : thread.title,
+      updated_at: new Date().toISOString(),
+    };
+    if (asked) setThreads((prev) => [asked, ...prev.filter((t) => t.id !== asked.id)]);
+
     pinned.current = true;
-    setTurns((prev) => [
-      ...prev,
-      { role: "user", content: question },
-      { role: "assistant", content: "", live: true, steps: [] },
-    ]);
+    const ended = ask(id, {
+      question, preset, model: model || undefined, shelf_id: shelfId, command,
+    });
+    // Unless another chat was opened while this one was being created.
+    if (!threadId && showing.current === NEW_CHAT) navigate(`/chat/${id}`, { replace: true });
 
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    // Every updater guards an empty list and a turn that is no longer live:
-    // resets can race the stream, and a late event must never write into a
-    // finished answer or an undefined one.
-    const patchLive = (change: (t: Turn) => Partial<Turn>) =>
-      setTurns((prev) => {
-        const last = prev[prev.length - 1];
-        if (!last || last.role !== "assistant" || !last.live) return prev;
-        return [...prev.slice(0, -1), { ...last, ...change(last) }];
-      });
-
-    // Tokens arrive far faster than the screen redraws; parsing markdown for
-    // each one is what makes a stream stutter. Gather them and paint once a
-    // frame.
-    let draft = "";
-    let frame = 0;
-    const paint = () => {
-      frame = 0;
-      const text = draft;
-      patchLive(() => ({ content: text }));
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(paint);
-    };
-
-    try {
-      await askLive(
-        { question, preset, thread_id: id, model: model || undefined, shelf_id: shelfId, command },
-        {
-          onStep: (step: TraceStep) =>
-            patchLive((t) => {
-              const steps = t.steps ?? [];
-              const i = steps.findIndex((s) => s.id === step.id);
-              return { steps: i < 0 ? [...steps, step] : steps.map((s, k) => (k === i ? step : s)) };
-            }),
-          onTool: (tool) => patchLive(() => ({ tool })),
-          onDraft: (kind) => {
-            draft = "";
-            cancelAnimationFrame(frame);
-            frame = 0;
-            patchLive(() => ({ content: "", draftKind: kind }));
-          },
-          onToken: (text) => {
-            draft += text;
-            schedule();
-          },
-          onReplace: (text) => {
-            draft = text;
-            schedule();
-          },
-          onFinal: (final) => {
-            cancelAnimationFrame(frame);
-            frame = 0;
-            const shown = draft;
-            pulse(final.outcome === "blocked" ? "sii" : "star", 0.7);
-            patchLive(() => ({
-              live: false,
-              content: final.answer,
-              sources: final.sources?.length ? final.sources : undefined,
-              safety: final.safety ?? undefined,
-              outcome: final.outcome,
-              traceId: final.trace_id,
-              // A block withdraws what was on screen: keep it just long enough
-              // to leave visibly instead of vanishing.
-              withdrawn: final.outcome === "blocked" && shown.trim() ? shown : undefined,
-            }));
-          },
-        },
-        controller.signal,
-      );
-      // The title is set server-side from the first question; reflect it.
-      void loadThreads();
-    } catch (err) {
-      cancelAnimationFrame(frame);
-      if (controller.signal.aborted) {
-        // stop() or a thread switch already settled the turn.
-      } else if (err instanceof ApiError && err.limit) {
-        setQuota(err.limit);
-        setTurns((prev) => prev.slice(0, -2)); // the question was never asked
-        setInput(question);
-      } else {
-        patchLive(() => ({
-          live: false,
-          content: "",
-          error: err instanceof Error ? err.message : "Something went wrong.",
-        }));
-      }
-    } finally {
-      // A stream that ended without `final` (dropped connection) must not
-      // leave a draft looking like an answer.
-      patchLive(() => ({
-        live: false,
-        content: "",
-        error: "The connection closed before the answer was confirmed. Nothing was saved.",
-      }));
-      // Only tear down if this stream still owns the refs: a thread switch or
-      // the stop button may already have started something newer.
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        streamingRef.current = null;
-        setLiveThread(null);
-        setBusy(false);
-      }
-    }
+    const refused = await ended;
+    if (!refused) return;
+    if (refused.limit) setQuota(refused.limit);
+    else setError(refused.message);
+    if (showing.current === id) refill();
   }
+
+  // What the sheets of questions in the chat send: answers to mark, a hint.
+  // The answers stay on the sheet, so they need no second place in the box.
+  const sendNow = useRef(send);
+  sendNow.current = send;
+  const notNow = busy || starting || !loaded;
+  const sheetChat = useMemo(
+    () => ({ busy: notNow, send: (text: string) => void sendNow.current(text, false) }),
+    [notNow],
+  );
+
+  /** The question above an answer that never came, asked once more. */
+  const askAgain = () => void send(turns[turns.length - 2]?.content);
 
   const shelfPicker =
     shelves.length > 0 ? (
@@ -458,7 +390,6 @@ export default function Chat() {
         activeId={activeShelf?.id ?? null}
         presets={presets}
         maxShelves={maxShelves}
-        disabled={busy}
         onSelect={selectShelf}
         onCreate={createShelf}
         onDelete={removeShelf}
@@ -478,7 +409,8 @@ export default function Chat() {
       <ThreadSidebar
         threads={threads}
         activeId={threadId ?? null}
-        liveId={liveThread}
+        live={activity.live}
+        unseen={activity.unseen}
         loading={loadingThreads}
         header={shelfPicker}
         onSelect={(tid) => navigate(`/chat/${tid}`)}
@@ -518,27 +450,57 @@ export default function Chat() {
             pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
         >
-          <div className="mx-auto flex max-w-[46rem] flex-col gap-10 py-6">
-            {quota && <QuotaBanner detail={quota} />}
-            {error && <Alert>{error}</Alert>}
-
-            {turns.length === 0 && !quota && (
-              <Intro shelfName={activeShelf?.name ?? null} onAddDocuments={() => setShowDocs(true)} />
+          <div ref={listRef} className="mx-auto flex max-w-[46rem] flex-col gap-10 py-6">
+            {!loaded && !error && (
+              <div className="flex flex-col gap-6" aria-label="Loading the conversation">
+                <Skeleton className="h-11 w-2/5 self-end" />
+                <Skeleton className="h-28 w-full" />
+              </div>
             )}
+            {loaded && turns.length === 0 &&
+              (examMode ? (
+                <ExamStart
+                  key={activeShelf?.id}
+                  shelf={activeShelf}
+                  busy={notNow}
+                  onSend={send}
+                  onAddDocuments={() => setShowDocs(true)}
+                  onShelfChanged={loadShelves}
+                />
+              ) : (
+                <Intro shelfName={activeShelf?.name ?? null} onAddDocuments={() => setShowDocs(true)} />
+              ))}
 
-            {turns.map((turn, i) => (
-              <Message key={i} turn={turn} />
-            ))}
+            <SheetChat.Provider value={sheetChat}>
+              {turns.map((turn, i) => (
+                // The chat is in the key: a quiz half answered in one must not
+                // lend its picks to the message in the same place in another.
+                <Message
+                  key={`${chatId}:${i}`}
+                  turn={turn}
+                  onAskAgain={turn.unanswered && i === turns.length - 1 ? askAgain : undefined}
+                />
+              ))}
+            </SheetChat.Provider>
           </div>
         </div>
 
         <div className="mx-auto w-full max-w-[46rem] px-2 pb-1 pt-2 sm:px-6">
+          {/* Next to the box, where whoever just asked is looking. */}
+          {(quota || error) && (
+            <div className="mb-2 flex flex-col gap-2">
+              {quota && <QuotaBanner detail={quota} />}
+              {error && <Alert>{error}</Alert>}
+            </div>
+          )}
+          {examMode && turns.length > 0 && <ExamTools shelf={activeShelf} busy={notNow} onSend={send} />}
           <Composer
             value={input}
             onChange={setInput}
             onSend={send}
             onStop={stop}
             busy={busy}
+            waiting={starting || !loaded}
             preset={preset}
             onPresetChange={setPreset}
             presets={presets}

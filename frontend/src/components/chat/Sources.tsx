@@ -3,6 +3,7 @@ import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 
 import type { Source } from "../../api";
+import { fileName } from "../../lib/marks";
 import { CHANNEL_LABEL, channelOf, type Channel } from "../../lib/nebula";
 
 const DOT: Record<Channel, string> = {
@@ -92,10 +93,4 @@ export function Sources({ sources }: { sources: Source[] }) {
 
 function unique(items: string[]): string[] {
   return [...new Set(items)];
-}
-
-export function fileName(path: string): string {
-  const base = path.split(/[\\/]/).pop() ?? path;
-  // Uploads are stored as "<8-hex id>_<original name>"; the id is noise here.
-  return base.replace(/^[0-9a-f]{8}_/, "");
 }

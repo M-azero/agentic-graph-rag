@@ -13,7 +13,7 @@
 // work went takes the room it needs.
 
 import type { PipelineGraph, PipelineNode, TraceStep } from "../api";
-import { fileName } from "../components/chat/Sources";
+import { fileName } from "./marks";
 import { formatMs, headline, nodeChannel, type NodeState } from "./pipeline";
 
 export type Channel = "oiii" | "halpha" | "sii" | "star";
@@ -84,6 +84,10 @@ export function toolWords(tool: string): string {
   return TOOL_WORDS[tool] ?? tool.replace(/_/g, " ");
 }
 
+// The ways exam work goes round the agent: a paper, marking, a hint. Only the
+// one a run took is drawn, so an ordinary question keeps a ring that reads.
+const EXAM_WAYS = [["paper.plan", "paper.write", "paper.check"], ["paper.mark"], ["paper.explain"]];
+
 export function buildTree(
   graph: PipelineGraph | null,
   steps: TraceStep[],
@@ -91,7 +95,8 @@ export function buildTree(
   pipeline: string,
 ): RunTree {
   const nodes = new Map<string, SkyNode>();
-  const designed = graph?.nodes ?? [];
+  const taken = EXAM_WAYS.filter((way) => steps.some((s) => way.includes(s.name))).flat();
+  const designed = (graph?.nodes ?? []).filter((n) => !n.name.startsWith("paper.") || taken.includes(n.name));
   const specOf = new Map(designed.map((n) => [n.name, n]));
   const orderOf = new Map(designed.map((n, i) => [n.name, i]));
 

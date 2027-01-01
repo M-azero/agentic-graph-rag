@@ -20,7 +20,6 @@ export function ShelfPicker({
   activeId,
   presets,
   maxShelves,
-  disabled,
   onSelect,
   onCreate,
   onDelete,
@@ -29,7 +28,6 @@ export function ShelfPicker({
   activeId: string | null;
   presets: PresetOption[];
   maxShelves: number;
-  disabled?: boolean;
   onSelect: (id: string | null) => void;
   onCreate: (name: string, preset: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -104,10 +102,9 @@ export function ShelfPicker({
       <button
         type="button"
         onClick={() => (open ? close() : setOpen(true))}
-        disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-line/[0.06] disabled:pointer-events-none disabled:opacity-50"
+        className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-line/[0.06]"
       >
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-strong [font-stretch:110%]">

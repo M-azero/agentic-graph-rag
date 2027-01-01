@@ -320,6 +320,31 @@ class Container:
             **self._failover(),
         )
 
+    def _examiner(self, temperature: float, extra: dict | None = None):
+        cfg = self.settings.exams
+        base = cfg.llm or self.settings.llm
+        return build_chat_chain(
+            base.provider, base.model, self.secrets,
+            fallbacks=base.fallbacks,
+            temperature=temperature, max_tokens=cfg.max_tokens,
+            extra={**base.extra, **(extra or {})},
+            **self._failover(),
+        )
+
+    @cached_property
+    def examiner_llm(self):
+        """The model that writes exam questions (`exams/paper.py`): the same
+        model and fallbacks as `llm`, warmer, and with room for a question and
+        its whole marking scheme."""
+        return self._examiner(self.settings.exams.write_temperature)
+
+    @cached_property
+    def second_examiner_llm(self):
+        """The model that solves those questions again and marks answers to
+        them: the same chain, cold, and thinking first where it can."""
+        cfg = self.settings.exams
+        return self._examiner(cfg.check_temperature, cfg.check_extra)
+
     @cached_property
     def ocr(self):
         if not self.settings.ocr.enabled:

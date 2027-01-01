@@ -317,6 +317,14 @@ auth:
     # no provider key the codes are only logged, which no real signup can use.
     provider: resend
 
+# Writing exam papers and marking answers (graphrag/exams), on the main model.
+# The second examiner solves every question again before it is shown, and thinks
+# first: answering straight away, this model signed off solutions with a wrong
+# Thevenin voltage in them (2027-01-01). Costs about 2k more tokens a question.
+exams:
+  check_extra: { reasoning_effort: low }
+  at_once: 6
+
 # Outside tools the agent may use, on shelves whose owner turns them on
 # (Account page, "Outside tools"; every shelf starts with them off). One server:
 # Exa's hosted web search, which needs no key at its free limit. That limit is

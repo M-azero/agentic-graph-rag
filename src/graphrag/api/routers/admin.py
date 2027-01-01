@@ -505,9 +505,9 @@ async def delete_user(
     """Remove a user's data from every store: graph, vectors, files, rows."""
     from graphrag.accounts.purge import purge_user
 
-    report = await purge_user(
-        _require_db(db), container, user_id, keep_account=keep_account
-    )
+    _require_db(db)
+    await request.app.state.live_answers.stop_all(user_id)
+    report = await purge_user(db, container, user_id, keep_account=keep_account)
     if report.errors and not report.rows_removed:
         raise HTTPException(status_code=404, detail="; ".join(report.errors))
 
