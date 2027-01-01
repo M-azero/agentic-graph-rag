@@ -421,12 +421,26 @@ async def patch_user(
         user = (await s.execute(select(User).where(User.id == owner))).scalar_one_or_none()
         if user is None:
             raise HTTPException(status_code=404, detail="No such user.")
+        # Nobody has proved they own this address. It may be a typo for a mailbox
+        # that does not exist yet, which a stranger could then create.
+        unproven = user.email_verified_at is None
+        if payload.role == "admin" and unproven:
+            raise HTTPException(
+                status_code=409,
+                detail="This address hasn't been confirmed, so it can't be an admin yet. "
+                "Its owner has to enter the emailed code first. If it's a typo, delete "
+                "the account.",
+            )
         if payload.status:
-            user.status = payload.status
+            # Back to waiting for the code: "active" would switch the account on
+            # with the password of whoever typed the address.
+            waits = payload.status == "active" and unproven
+            user.status = "pending" if waits else payload.status
         if payload.role:
             user.role = payload.role
         await _audit(
-            s, admin, "user.patch", owner, status=payload.status, role=payload.role
+            s, admin, "user.patch", owner,
+            status=user.status if payload.status else None, role=payload.role,
         )
         shaped = _shape_user(user)
 

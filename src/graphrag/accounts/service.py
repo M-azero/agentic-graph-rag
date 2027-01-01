@@ -199,7 +199,10 @@ class AccountService:
             existing = await self._by_email(s, email)
             if existing is not None:
                 if existing.status == "pending":
-                    # Signing up twice before verifying just resends the code.
+                    # Signing up again before verifying resends the code and
+                    # keeps the newest password. Nobody has proved they own
+                    # this address yet, so the first one typed has no claim.
+                    existing.password_hash = hash_password(password)
                     code = await self._issue_otp(s, existing)
                 else:
                     code = None
@@ -228,8 +231,18 @@ class AccountService:
             code = await self._issue_otp(s, user)
         await self._send_code(email, code)
 
-    async def verify(self, email: str, code: str) -> tuple[Principal, str]:
+    async def verify(
+        self, email: str, code: str, password: str | None = None
+    ) -> tuple[Principal, str]:
         """Confirm ownership of the address and open a session.
+
+        `password` becomes the account's password, whatever was typed at
+        sign-up. Anyone can sign up with an address that isn't theirs, and the
+        account then waits with *their* password on it. If the code only
+        switched it on, the address's owner would move into an account a
+        stranger can still open. The code is what proves ownership, so the
+        password that counts is the one that comes with it. Without one, the
+        password from the latest sign-up stands.
 
         Deliberately two transactions. The attempt counter has to be *committed*
         before the code is compared: doing both in one transaction means a
@@ -237,6 +250,11 @@ class AccountService:
         rises, and a six-digit code is brute-forceable at request speed.
         """
         email = normalize_email(email)
+        # Before the attempt is charged: a password that is too short should not
+        # cost one of five guesses, let alone use up the code.
+        problem = validate_password(password) if password is not None else None
+        if problem:
+            raise AccountError(problem, "weak_password")
 
         # 1. Charge the attempt. Commits even though the guess may be wrong.
         async with session_scope(self._factory) as s:
@@ -281,6 +299,8 @@ class AccountService:
                 raise AccountError("That code is not valid.", "invalid_code")
 
             otp.consumed_at = _now()
+            if password is not None:
+                user.password_hash = hash_password(password)
             user.status = "active"
             user.email_verified_at = _now()
             user.last_login_at = _now()
@@ -746,11 +766,19 @@ class AccountService:
         return True
 
     # -- admin bootstrap ------------------------------------------------------
-    async def promote_admin(self, email: str) -> bool:
+    async def promote_admin(self, email: str, *, activate: bool = True) -> bool:
+        """Give an account the admin role; False when there is none to give it to.
+
+        `activate` also switches on an account that never entered its code. That
+        is for an operator naming one by hand (`make admin`). The promotion at
+        startup passes False: an unverified account says nothing about who
+        signed up, so a stranger who registered the admin's address first would
+        become admin, on their own password, at the next restart.
+        """
         email = normalize_email(email)
         async with session_scope(self._factory) as s:
             user = await self._by_email(s, email)
-            if user is None:
+            if user is None or (user.status == "pending" and not activate):
                 return False
             if user.role != "admin":
                 user.role = "admin"

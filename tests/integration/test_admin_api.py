@@ -150,6 +150,41 @@ async def test_reactivating_a_user_lets_them_back_in(client, email_sender):
     assert r.status_code == 200
 
 
+async def _unconfirmed(client, email: str) -> str:
+    """Someone typed this address at sign-up; nobody has entered its code."""
+    await client.post("/auth/signup", json={"email": email, "password": PASSWORD})
+    found = await client.get(f"/admin/users?query={email}", headers=ADMIN_HEADERS)
+    return found.json()["users"][0]["id"]
+
+
+async def test_an_unconfirmed_address_cannot_be_made_admin(client, email_sender):
+    """The account goes to whoever enters the emailed code. A mistyped address
+    may belong to nobody yet, so a stranger could create that mailbox, ask for a
+    new code and collect the role."""
+    user_id = await _unconfirmed(client, "typo@example.com")
+    r = await client.patch(
+        f"/admin/users/{user_id}", json={"role": "admin"}, headers=ADMIN_HEADERS
+    )
+    assert r.status_code == 409
+
+    user = (await client.get(f"/admin/users/{user_id}", headers=ADMIN_HEADERS)).json()["user"]
+    assert (user["role"], user["status"]) == ("user", "pending")
+
+
+async def test_reactivating_an_unconfirmed_account_does_not_switch_it_on(client, email_sender):
+    user_id = await _unconfirmed(client, "typo@example.com")
+    for status, expected in (("suspended", "suspended"), ("active", "pending")):
+        r = await client.patch(
+            f"/admin/users/{user_id}", json={"status": status}, headers=ADMIN_HEADERS
+        )
+        assert r.json()["status"] == expected
+
+    r = await client.post(
+        "/auth/login", json={"email": "typo@example.com", "password": PASSWORD}
+    )
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "email_unverified"
+
+
 async def test_invalid_status_or_role_is_rejected(client, email_sender):
     user_id = await _signup(client, email_sender, "alice@example.com")
     client.cookies.clear()

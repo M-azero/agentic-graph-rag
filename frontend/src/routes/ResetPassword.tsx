@@ -52,13 +52,14 @@ export default function ResetPassword() {
   return (
     <AuthLayout
       title="Choose a new password"
-      subtitle="Enter the code we emailed, then pick a password."
+      subtitle="If that address has an account, we've emailed it a code. Enter it, then pick a password."
       footer={
         <>
-          Didn't get a code?{" "}
+          No code after a few minutes? Check the address for a typo, or{" "}
           <Link to="/forgot-password" className="font-medium text-strong underline decoration-line/30 underline-offset-[3px] hover:decoration-star">
-            Send another
+            send another
           </Link>
+          .
         </>
       }
     >

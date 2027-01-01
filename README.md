@@ -19,6 +19,15 @@ ChatGPT and Gemini.
 
 What changed in the last two months, one entry per change, newest first.
 
+- **1 Jan 2027 · Only the emailed code opens an account**
+  ([#35](https://github.com/M-azero/agentic-graph-rag/pull/35))\
+  Anyone can type someone else's address into the sign-up form, and the password
+  they chose used to stay on the account after its owner confirmed it. Now the
+  password that counts is the one sent along with the emailed code. An address
+  nobody has confirmed can't become an admin either, at startup or from the
+  console. The code page shows the address it wrote to, with a way back to fix a
+  typo, and no longer promises a code that may never arrive.
+
 - **28 Dec 2026 · Deploys leave Neo4j running**
   ([#34](https://github.com/M-azero/agentic-graph-rag/pull/34))\
   The first deploy of #33 failed and rolled back, and the site was down for
@@ -535,6 +544,8 @@ The system is built to run as a controllable service, not just a demo.
   before the account activates.
   - Sessions are server-side: the database stores only a hash of the token, and
     the cookie is httpOnly and SameSite=Lax.
+  - The password that counts is the one sent with that code, so signing up with
+    someone else's address first gives no way in.
   - Suspending an account ends its sessions and its API keys at once.
   - Signup and login answer the same way for known and unknown addresses.
   - Password reset, a revocable list of signed-in devices, per-IP limits on

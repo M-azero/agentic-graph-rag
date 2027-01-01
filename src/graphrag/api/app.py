@@ -317,12 +317,15 @@ async def _lifespan(app: FastAPI):
     # be no way in.
     if container.secrets.admin_email and app.state.db is not None:
         try:
-            promoted = await app.state.accounts.promote_admin(container.secrets.admin_email)
+            promoted = await app.state.accounts.promote_admin(
+                container.secrets.admin_email, activate=False
+            )
             if not promoted:
                 log.info(
                     "admin_bootstrap_pending",
                     email=container.secrets.admin_email,
-                    hint="sign up with this address, then restart to claim admin",
+                    hint="sign up with this address and enter the emailed code, "
+                         "then restart to claim admin",
                 )
         except Exception as exc:
             log.warning("admin_bootstrap_failed", error=str(exc))

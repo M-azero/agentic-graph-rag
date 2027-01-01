@@ -10,6 +10,14 @@ import { Navigate, useLocation } from "react-router-dom";
 
 import { ApiError, auth, type Me } from "../api";
 
+/** What was typed at sign-up, or at a sign-in that turned out to be unverified,
+ *  for the code step to send along with the code. In memory only: router state
+ *  and browser storage are both written to disk. */
+export interface PendingSignup {
+  email: string;
+  password: string;
+}
+
 interface AuthValue {
   me: Me | null;
   loading: boolean;
@@ -17,6 +25,8 @@ interface AuthValue {
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   setMe: (me: Me) => void;
+  pending: PendingSignup | null;
+  setPending: (pending: PendingSignup | null) => void;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
@@ -24,6 +34,7 @@ const AuthContext = createContext<AuthValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState<PendingSignup | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -45,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = async (email: string, password: string) => {
     setMe(await auth.login(email, password));
+    setPending(null);
   };
 
   const signOut = async () => {
@@ -56,7 +68,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ me, loading, refresh, signIn, signOut, setMe }}>
+    <AuthContext.Provider
+      value={{ me, loading, refresh, signIn, signOut, setMe, pending, setPending }}
+    >
       {children}
     </AuthContext.Provider>
   );

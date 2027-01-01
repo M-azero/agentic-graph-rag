@@ -237,7 +237,10 @@ export const auth = {
   me: () => request<Me>("/auth/me"),
   signup: (email: string, password: string) =>
     request<Ack>("/auth/signup", json({ email, password })),
-  verify: (email: string, code: string) => request<Me>("/auth/verify", json({ email, code })),
+  // The password goes with the code: whoever holds the code owns the address, so
+  // theirs is the password the account opens with.
+  verify: (email: string, code: string, password: string) =>
+    request<Me>("/auth/verify", json({ email, code, password })),
   resend: (email: string) => request<Ack>("/auth/resend", json({ email })),
   login: (email: string, password: string) =>
     request<Me>("/auth/login", json({ email, password })),
