@@ -2,11 +2,10 @@
 # No torch, no local models. Set the matching keys in .env:
 #   DEEPINFRA_TOKEN    (primary for EVERY role: chat, extraction, OCR,
 #                       embeddings, rerank, guard judge)
-#   DEEPSEEK_API_KEY   (second route to the same chat/extraction model)
-#   COHERE_API_KEY     (rerank fallback, and the third vendor everywhere else)
+#   COHERE_API_KEY     (the second vendor, behind every role but embeddings)
 #   GOOGLE_API_KEY     (last OCR fallback)
 # Embeddings are the one role with no fallback (see there), so a DeepInfra
-# outage stops ingest and search while chat keeps running on the other vendors.
+# outage stops ingest and search while chat keeps running on Cohere.
 #
 # EVERY API MODEL HAS A FALLBACK CHAIN. When a provider goes down, has its key
 # revoked, or gets a billing block, the next one in the list serves the request
@@ -18,8 +17,8 @@
 # CHAINS SPAN VENDORS, NOT JUST MODELS. Depth is not redundancy when every link
 # shares one API key: the outages that actually happen are account-level —
 # billing blocks, revoked keys, a vendor going down — and they take out every
-# model behind that key at once. So each role below reaches at least two, and
-# the roles that can, three. `preflight.py --vendors` prints the spread.
+# model behind that key at once. So each role below reaches at least two.
+# `preflight.py --vendors` prints the spread.
 llm:
   # DeepSeek-V4-Flash served by DeepInfra. Measured 2026-12-04 on the chunk
   # extraction prompt: 3.5-3.9 s a call, against 10-21 s for Mistral-Small-3.2
@@ -32,19 +31,15 @@ llm:
   # at all and would answer from thin air. That rules out several cheaper
   # options (Mistral-Small-24B, phi-4) which have no tool support.
   #
-  # Link 2 is the SAME MODEL as the primary, reached through DeepSeek's own API:
-  # if DeepInfra is unreachable or its key is revoked, the agent keeps behaving
-  # identically instead of subtly changing personality mid-incident.
-  # Link 3 is a different model on purpose — a fault in DeepSeek's weights or
+  # Link 2 is a different model on purpose — a fault in DeepSeek's weights or
   # a bad release is not something a second route to them can save you from.
   # DeepInfra prices (2026-08): gpt-oss-120b $0.037/$0.17 per 1M in/out,
   # DeepSeek-V4-Flash $0.09/$0.18.
   #
-  # Link 4 is the third VENDOR, for when DeepInfra and DeepSeek are both down.
+  # Link 3 is the second VENDOR, for when DeepInfra itself is down.
   # Cohere is expensive ($2.50/$10 per 1M) and only ever fires then, which is
   # the point — insurance that costs nothing until it pays out.
   fallbacks:
-    - { provider: deepseek,  model: deepseek-v4-flash }
     - { provider: deepinfra, model: openai/gpt-oss-120b }
     - { provider: cohere,    model: command-a-03-2025 }
   # What the chat UI's model selector may pick. Requests naming anything else
@@ -125,12 +120,12 @@ retrieval:
     model: Qwen/Qwen3-Reranker-8B
     # Link 2 is Cohere: a second vendor, and also a CALIBRATED one — its 0-1
     # scores clear the same 0.5 gate (table below), so failing over to it keeps
-    # the gate on. Links 3-4 are generative: the same chat model through two
-    # providers, rating each pair 0-10, normalized to 0-1.
+    # the gate on. Link 3 is generative: the chat model, rating each pair
+    # 0-10, normalized to 0-1.
     #
-    # That grade is NOT on a reranker's scale, so those links report themselves
-    # uncalibrated and the `min_relevance` gate below SUSPENDS whenever either
-    # one answers (`relevance_gate_bypassed` in the log,
+    # That grade is NOT on a reranker's scale, so that link reports itself
+    # uncalibrated and the `min_relevance` gate below SUSPENDS whenever it
+    # answers (`relevance_gate_bypassed` in the log,
     # `graphrag_relevance_gate_total{outcome="bypassed"}` in metrics). Retrieval
     # keeps working; only the refuse/answer decision steps aside and leaves it to
     # the closed-domain agent. So the gate turns off only once both DeepInfra's
@@ -138,7 +133,6 @@ retrieval:
     fallbacks:
       - { provider: cohere,    model: rerank-v4.0-fast }
       - { provider: deepinfra, model: deepseek-ai/DeepSeek-V4-Flash }
-      - { provider: deepseek,  model: deepseek-v4-flash }
   # Closed-domain gate: refuse questions the knowledge base doesn't cover instead
   # of answering from the LLM's general knowledge. Calibrated per reranker on
   # data/eval/qa.yaml over data/sample.md, each run on that reranker alone:
@@ -263,7 +257,6 @@ ingestion:
       # The preview id is a separate deployment of the same model: the closest
       # substitute, and it worked the whole time 0731 was being measured.
       - { provider: deepinfra, model: deepseek-ai/DeepSeek-V4-Flash }
-      - { provider: deepseek,  model: deepseek-v4-flash }
       - { provider: cohere,    model: command-a-03-2025 }
 
 # --- Integrated features (see docs/INTEGRATIONS.md) ---------------------------

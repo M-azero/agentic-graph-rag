@@ -28,7 +28,7 @@ def test_the_loader_accepts_exactly_what_the_factory_builds():
     "override",
     [
         "deepinfra:openai/gpt-oss-120b",   # production primary fallback
-        "cohere:command-a-03-2025",        # production third vendor
+        "cohere:command-a-03-2025",        # production second vendor
         "deepseek:deepseek-v4-flash",
         "ollama:gemma3:4b",                # a tag containing a colon
         "anthropic:claude-opus-5",

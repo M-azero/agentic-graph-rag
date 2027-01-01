@@ -490,7 +490,7 @@ then `.env`. Every setting is documented in `configs/default.yaml`.
 
 | Profile | Models | Accounts |
 | --- | --- | --- |
-| `production` | DeepInfra first for every role: DeepSeek-V4-Flash for chat, its 0731 release for extraction, Qwen3-Embedding-8B, Qwen3-Reranker-8B and Mistral-Small-3.2 for OCR. DeepSeek, GPT-OSS, Cohere and Gemini serve as fallbacks. | on |
+| `production` | DeepInfra first for every role: DeepSeek-V4-Flash for chat, its 0731 release for extraction, Qwen3-Embedding-8B, Qwen3-Reranker-8B and Mistral-Small-3.2 for OCR. GPT-OSS, Cohere and Gemini serve as fallbacks. | on |
 | `local` | Ollama on your host: gemma4 for chat, reranking and extraction, gemma3 for OCR, bge-m3 for embeddings | off |
 | `local-gemma` | As `local`, with a larger Gemma 4 for chat | off |
 | `api` | Claude for chat, Voyage embeddings and reranking, Gemini for OCR | off |

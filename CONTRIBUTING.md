@@ -27,9 +27,9 @@ profile needs three things; everything else has a working default:
 
 - **`GRAPHRAG_NEO4J_PASSWORD`** and **`GRAPHRAG_POSTGRES_PASSWORD`** — pick your
   own, anything. These are yours; nothing outside your machine ever sees them.
-- **At least one model provider key.** The profile's chat model is DeepSeek with
-  a fallback chain through DeepInfra and Cohere, and embeddings are Cohere. Any
-  one working link is enough to start — see
+- **`DEEPINFRA_TOKEN`.** DeepInfra serves every model the profile uses first,
+  embeddings included, and those have no fallback. A `COHERE_API_KEY` is the
+  backup for the other roles and can wait — see
   [`docs/PROVIDERS.md`](docs/PROVIDERS.md) for the full matrix.
 
 If you want to run with **no API keys at all**, use `make setup PROFILE=local`.
